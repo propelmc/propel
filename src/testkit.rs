@@ -1,12 +1,14 @@
 //! Test fixtures: a local HTTP release server ([`Server`]), a real minisign key pair
 //! ([`Keys`]), tar.gz and zip archives (malicious ones too, [`Entry`]), a scripted process
 //! runner ([`FakeRunner`]), scripted answers ([`ScriptedPrompt`]), and [`TestEnv`], which ties
-//! them to a temp `<root>` and runs `propel` in-process.
+//! them to a temp `<root>` and runs `propel` in-process: a module it hands over to is recorded
+//! ([`Handoff`]), never `exec`ed over the test harness, and its sysroot is this user's own
+//! ([`Ctx::system_uid`]).
 
 use crate::ctx::{Ctx, Env, Os, Platform};
 use crate::paths::Root;
 use crate::process::{Cmd, Output, Runner};
-use crate::ui::{Prompt, Sink, Style};
+use crate::ui::{Prompt, Sink};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -30,11 +32,20 @@ enum Route {
     Truncated(u64, Vec<u8>),
 }
 
-/// A local HTTP server with fixed routes; every other path is 404.
+/// A local HTTP server with fixed routes; every other path is 404. Dropping it closes its port.
 pub struct Server {
     base: String,
     routes: Arc<Mutex<HashMap<String, Route>>>,
     log: Arc<Mutex<Vec<String>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Wakes the accept loop, which sees `stop` and drops the listener.
+        let _ = TcpStream::connect(self.base.trim_start_matches("http://"));
+    }
 }
 
 impl Server {
@@ -43,14 +54,23 @@ impl Server {
         let base = format!("http://{}", l.local_addr().unwrap());
         let routes: Arc<Mutex<HashMap<String, Route>>> = Arc::default();
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (r, g, b) = (routes.clone(), log.clone(), base.clone());
+        let stop: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let (r, g, b, st) = (routes.clone(), log.clone(), base.clone(), stop.clone());
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
+                if st.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 let (r, g, b) = (r.clone(), g.clone(), b.clone());
                 std::thread::spawn(move || serve(s, &r, &g, &b));
             }
         });
-        Server { base, routes, log }
+        Server {
+            base,
+            routes,
+            log,
+            stop,
+        }
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -101,7 +121,8 @@ impl Server {
         }
     }
 
-    /// A signed manifest `asset` in release `version`, the latest one when `latest`.
+    /// A signed manifest `asset` in release `version`, the latest one when `latest`; its trusted
+    /// comment is `test v<version> <asset>`, as a release workflow signs it.
     pub fn publish_signed(
         &self,
         keys: &Keys,
@@ -111,7 +132,7 @@ impl Server {
         body: Vec<u8>,
         latest: bool,
     ) {
-        let sig = keys.sign(&body);
+        let sig = keys.sign_as(&body, &format!("test v{version} {asset}"));
         self.publish(repo, version, asset, body);
         self.publish(repo, version, &format!("{asset}.minisig"), sig.into_bytes());
         if latest {
@@ -178,15 +199,14 @@ impl Keys {
 
     /// A prehashed signature of `body`, as `minisign -S` makes.
     pub fn sign(&self, body: &[u8]) -> String {
-        minisign::sign(
-            Some(&self.pk),
-            &self.sk,
-            body,
-            Some("test"),
-            Some("test signature"),
-        )
-        .unwrap()
-        .into_string()
+        self.sign_as(body, "test signature")
+    }
+
+    /// A prehashed signature of `body` with the trusted comment `trusted` (`minisign -t`).
+    pub fn sign_as(&self, body: &[u8], trusted: &str) -> String {
+        minisign::sign(Some(&self.pk), &self.sk, body, Some(trusted), Some("test"))
+            .unwrap()
+            .into_string()
     }
 
     /// A legacy (not prehashed) signature, which `propel` refuses: the same signature lines
@@ -285,7 +305,11 @@ pub fn engine_args(cmd: &Cmd) -> Vec<String> {
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    if is_sudo(cmd) { args[1..].to_vec() } else { args }
+    if is_sudo(cmd) {
+        args.iter().skip_while(|a| *a == "--").skip(1).cloned().collect()
+    } else {
+        args
+    }
 }
 
 pub fn is_sudo(cmd: &Cmd) -> bool {
@@ -295,7 +319,7 @@ pub fn is_sudo(cmd: &Cmd) -> bool {
 /// The engine binary `cmd` runs.
 pub fn engine_path(cmd: &Cmd) -> PathBuf {
     if is_sudo(cmd) {
-        PathBuf::from(&cmd.args[0])
+        PathBuf::from(cmd.args.iter().find(|a| *a != "--").expect("sudo runs a program"))
     } else {
         cmd.program.clone()
     }
@@ -378,7 +402,7 @@ impl ScriptedPrompt {
 }
 
 impl Prompt for Arc<ScriptedPrompt> {
-    fn confirm(&self, question: &str, _default: bool, _style: Style) -> Option<bool> {
+    fn confirm(&self, question: &str, _default: bool) -> Option<bool> {
         self.asked.lock().unwrap().push(question.to_owned());
         self.answers.lock().unwrap().pop_front().flatten()
     }
@@ -399,14 +423,29 @@ impl Outcome {
         serde_json::from_str(self.out.trim()).unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {self:?}"))
     }
 
+    /// The error body: stderr's last line (`--json` progress lines come before it).
     pub fn err_json(&self) -> serde_json::Value {
-        serde_json::from_str(self.err.trim()).unwrap_or_else(|e| panic!("stderr is not JSON ({e}): {self:?}"))
+        let last = self.err.trim().lines().last().unwrap_or("");
+        serde_json::from_str(last).unwrap_or_else(|e| panic!("stderr is not JSON ({e}): {self:?}"))
     }
 }
+
+/// A module handoff an in-process run made instead of `exec`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handoff {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// Every variable it sets (`Some`) or removes (`None`).
+    pub env: Vec<(OsString, Option<OsString>)>,
+}
+
+/// What an in-process run's `exec` returns: it "fails", so `run` comes back.
+pub const EXEC_RECORDED: &str = "exec recorded by the test";
 
 pub struct TestEnv {
     pub dir: tempfile::TempDir,
     pub runner: Arc<FakeRunner>,
+    pub handoffs: Arc<Mutex<Vec<Handoff>>>,
     pub prompt: Arc<ScriptedPrompt>,
     pub server: Server,
     pub keys: Keys,
@@ -450,6 +489,7 @@ impl TestEnv {
             tty: false,
             ci: false,
             version: "0.1.0".into(),
+            handoffs: Arc::default(),
             dir,
         }
     }
@@ -496,6 +536,7 @@ impl TestEnv {
             releases: self.server.url(""),
             pubkey: self.keys.public.clone(),
             sysroot: self.sysroot(),
+            system_uid: this_uid(),
             version: self.version.clone(),
             color: false,
             color_err: false,
@@ -505,7 +546,26 @@ impl TestEnv {
             module_timeout: Duration::from_secs(10),
             runner: Box::new(self.runner.clone()),
             prompt: Box::new(self.prompt.clone()),
+            exec: {
+                let handoffs = self.handoffs.clone();
+                Box::new(move |c| {
+                    handoffs.lock().unwrap().push(Handoff {
+                        program: PathBuf::from(c.get_program()),
+                        args: c.get_args().map(OsString::from).collect(),
+                        env: c
+                            .get_envs()
+                            .map(|(k, v)| (k.to_owned(), v.map(OsString::from)))
+                            .collect(),
+                    });
+                    std::io::Error::other(EXEC_RECORDED)
+                })
+            },
         }
+    }
+
+    /// The module handoffs in-process runs made.
+    pub fn handoffs(&self) -> Vec<Handoff> {
+        self.handoffs.lock().unwrap().clone()
     }
 
     /// Runs `propel args...` in-process.
@@ -716,10 +776,28 @@ pub const MODULE_TARGETS: [&str; 4] = [
 pub fn install_system_engine(sysroot: &Path, version: &str) -> PathBuf {
     let sys = sysroot.join("usr/local/lib/propel/propel-engine");
     write_exe(&sys, &format!("#!/bin/sh\n#version {version}\n"));
+    // Writable by its owner alone, whatever the umask (`Ctx::trusted_system_file`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for p in [&sys, sys.parent().unwrap()] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
     let sock = sysroot.join("etc/systemd/system/sockets.target.wants/propel.socket");
     std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
     std::fs::write(&sock, "").unwrap();
     sys
+}
+
+/// The uid that owns the files tests create (what a fake sysroot's "root" is).
+pub fn this_uid() -> u32 {
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let uid = unsafe { libc::geteuid() };
+    #[cfg(not(unix))]
+    let uid = 0;
+    uid
 }
 
 /// Writes an executable file.

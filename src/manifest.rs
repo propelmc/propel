@@ -6,6 +6,14 @@
 //!   compiled-in release key ([`crate::ctx::RELEASE_PUBKEY`], `.github/minisign.pub`) **before**
 //!   it is parsed: no URL or hash is read from an unsigned byte. Legacy (non-prehashed)
 //!   signatures are refused.
+//! - The signature's trusted comment (signed too) names the release and the asset:
+//!   `<product> v<version> <asset>` (`propel v0.1.0 cli.json`, `propel-engine v0.2.0
+//!   engine.json`, `propel-dev v0.1.0 module.json`: `minisign -t "<product> $TAG <asset>"`).
+//!   Its last word must be the asset fetched and the word before it `v` + the manifest's own
+//!   version, so one signed manifest can't stand in for another (an `engine.json` uploaded as
+//!   `cli.json`) or for another release of itself.
+//! - A target's `file` is a plain file name of `[A-Za-z0-9._+-]`, not starting with a dot: it
+//!   becomes a URL's last segment and a file in `staging/`.
 //! - Downloads go to `<root>/staging/` and are compared with the manifest's SHA-256 before they
 //!   leave it; a mismatch deletes the file and fails with `download_failed`.
 //! - URLs are GitHub's unauthenticated release downloads: `<base>/<repo>/releases/latest/download/<asset>`
@@ -34,24 +42,49 @@ pub struct Known {
     pub repo: &'static str,
     /// The product's name, for people.
     pub title: &'static str,
+    /// It has a release: until then `propel <name>` and `propel install <name>` say it isn't
+    /// available yet ([`Known::available`]).
+    pub released: bool,
 }
 
-/// The first-party registry (spec §4.2).
+/// The first-party registry (spec §4.2). `host` is reserved for Propel Host, not out yet.
 pub const MODULES: &[Known] = &[
     Known {
         name: "dev",
         repo: "propelmc/propel-dev",
         title: "Propel Dev",
+        released: true,
     },
     Known {
         name: "host",
         repo: "propelmc/propel-host",
         title: "Propel Host",
+        released: false,
     },
 ];
 
 pub fn known(name: &str) -> Option<&'static Known> {
     MODULES.iter().find(|k| k.name == name)
+}
+
+/// The names of the modules that can be installed, for hints.
+pub fn released_names() -> Vec<&'static str> {
+    MODULES.iter().filter(|k| k.released).map(|k| k.name).collect()
+}
+
+impl Known {
+    /// `self`, or `not_found` while it has no release.
+    pub fn available(&'static self) -> Result<&'static Known> {
+        if self.released {
+            return Ok(self);
+        }
+        Err(
+            Error::not_found(format!("{} isn't available yet", self.title)).with_hint(format!(
+                "The modules you can install: {}",
+                released_names().join(", ")
+            )),
+        )
+    }
 }
 
 /// What people call module `name`: its product name, else `propel <name>`.
@@ -157,13 +190,17 @@ fn check_schema(v: u32, what: &str) -> Result<()> {
     Err(Error::unsupported(format!(
         "{what} has schema version {v}, which this propel doesn't read"
     ))
-    .with_hint("update propel first: `propel update cli`"))
+    .with_hint("Update propel first: 'propel update cli'"))
 }
 
 fn check_targets(targets: &BTreeMap<String, Target>, what: &str) -> Result<()> {
     for (name, t) in targets {
-        let plain =
-            !t.file.is_empty() && !t.file.contains(['/', '\\', ':']) && t.file != "." && t.file != "..";
+        let plain = !t.file.is_empty()
+            && !t.file.starts_with('.')
+            && t.file
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+            && crate::paths::component_problem(&t.file).is_none();
         if !plain {
             return Err(Error::invalid(format!(
                 "{what}: {name}'s file {:?} is not a file name",
@@ -227,8 +264,9 @@ pub fn parse_cli(bytes: &[u8]) -> Result<CliManifest> {
     Ok(m)
 }
 
-/// Verifies the minisign `signature` of `bytes` with `pubkey` (a `minisign.pub` file's text).
-pub fn verify(bytes: &[u8], signature: &[u8], pubkey: &str, what: &str) -> Result<()> {
+/// Verifies the minisign `signature` of `bytes` with `pubkey` (a `minisign.pub` file's text),
+/// returning its (verified) trusted comment.
+pub fn verify(bytes: &[u8], signature: &[u8], pubkey: &str, what: &str) -> Result<String> {
     let key = minisign_verify::PublicKey::decode(pubkey.trim())
         .map_err(|e| Error::internal(format!("the release key is unreadable: {e}")))?;
     let bad = |why: String| {
@@ -236,11 +274,41 @@ pub fn verify(bytes: &[u8], signature: &[u8], pubkey: &str, what: &str) -> Resul
             crate::error::code::DOWNLOAD_FAILED,
             format!("{what}'s signature doesn't verify: {why}"),
         )
-        .with_hint("the download was altered or is not an official Propel release; try again later")
+        .with_hint("The download was altered or is not an official Propel release; try again later")
     };
     let text = std::str::from_utf8(signature).map_err(|e| bad(e.to_string()))?;
     let sig = minisign_verify::Signature::decode(text).map_err(|e| bad(e.to_string()))?;
-    key.verify(bytes, &sig, false).map_err(|e| bad(e.to_string()))
+    key.verify(bytes, &sig, false).map_err(|e| bad(e.to_string()))?;
+    Ok(sig.trusted_comment().to_owned())
+}
+
+fn not_this(what: &str, why: String) -> Error {
+    Error::new(
+        crate::error::code::DOWNLOAD_FAILED,
+        format!("{what} is signed for {why}"),
+    )
+    .with_hint("The release is mixed up or not an official Propel release; try again later")
+}
+
+/// The release tag (`v0.2.0`) a manifest `asset`'s trusted comment names, once its last word
+/// is `asset`.
+fn signed_tag(comment: &str, asset: &str) -> Result<String> {
+    let words: Vec<&str> = comment.split_whitespace().collect();
+    match words.as_slice() {
+        [.., tag, last] if *last == asset => Ok((*tag).to_owned()),
+        _ => Err(not_this(asset, format!("something else ({comment:?})"))),
+    }
+}
+
+/// Checks that a manifest of `version` was signed for its own release `tag`.
+fn check_tag(tag: &str, version: &str, asset: &str) -> Result<()> {
+    if tag.strip_prefix('v') == Some(version) {
+        return Ok(());
+    }
+    Err(not_this(
+        asset,
+        format!("release {tag}, but says it is version {version}"),
+    ))
 }
 
 /// GitHub releases under `base`, verified with `pubkey`.
@@ -260,24 +328,28 @@ impl Releases<'_> {
         }
     }
 
-    /// `asset` and its signature, verified.
-    pub fn signed(&self, repo: &str, version: Option<&str>, asset: &str) -> Result<Vec<u8>> {
+    /// `asset` and the release tag its signature names, verified.
+    pub fn signed(&self, repo: &str, version: Option<&str>, asset: &str) -> Result<(Vec<u8>, String)> {
         let body = self.http.get(&self.url(repo, version, asset), SMALL_LIMIT)?;
         let sig = self
             .http
             .get(&self.url(repo, version, &format!("{asset}.minisig")), SMALL_LIMIT)?;
-        verify(&body, &sig, self.pubkey, asset)?;
-        Ok(body)
+        let comment = verify(&body, &sig, self.pubkey, asset)?;
+        let tag = signed_tag(&comment, asset)?;
+        Ok((body, tag))
     }
 
     pub fn engine(&self, version: Option<&str>) -> Result<EngineManifest> {
-        let m = parse_engine(&self.signed(ENGINE_REPO, version, "engine.json")?)?;
+        let (body, tag) = self.signed(ENGINE_REPO, version, "engine.json")?;
+        let m = parse_engine(&body)?;
         check_pinned(version, &m.version, "engine.json")?;
+        check_tag(&tag, &m.version, "engine.json")?;
         Ok(m)
     }
 
     pub fn module(&self, known: &Known, version: Option<&str>) -> Result<ModuleManifest> {
-        let m = parse_module(&self.signed(known.repo, version, "module.json")?)?;
+        let (body, tag) = self.signed(known.repo, version, "module.json")?;
+        let m = parse_module(&body)?;
         if m.name != known.name {
             return Err(Error::invalid(format!(
                 "{}'s module.json is for {:?}, not {:?}",
@@ -285,12 +357,15 @@ impl Releases<'_> {
             )));
         }
         check_pinned(version, &m.version, "module.json")?;
+        check_tag(&tag, &m.version, "module.json")?;
         Ok(m)
     }
 
     pub fn cli(&self, version: Option<&str>) -> Result<CliManifest> {
-        let m = parse_cli(&self.signed(CLI_REPO, version, "cli.json")?)?;
+        let (body, tag) = self.signed(CLI_REPO, version, "cli.json")?;
+        let m = parse_cli(&body)?;
         check_pinned(version, &m.version, "cli.json")?;
+        check_tag(&tag, &m.version, "cli.json")?;
         Ok(m)
     }
 
@@ -308,7 +383,7 @@ impl Releases<'_> {
                     t.file, t.sha256
                 ),
             )
-            .with_hint("try again; if it persists, the release is broken"));
+            .with_hint("Try again; if it persists, the release is broken"));
         }
         Ok(())
     }
@@ -407,6 +482,22 @@ mod tests {
                 "not a file name",
             ),
             (e.replace(SHA, "abc"), "64 lower-case hex"),
+            (
+                e.replace("propel-engine-x86_64-unknown-linux-musl\"", ".hidden\""),
+                "not a file name",
+            ),
+            (
+                e.replace("propel-engine-x86_64-unknown-linux-musl\"", "a?b#c%d\""),
+                "not a file name",
+            ),
+            (
+                e.replace("propel-engine-x86_64-unknown-linux-musl\"", "nul.exe\""),
+                "not a file name",
+            ),
+            (
+                e.replace("propel-engine-x86_64-unknown-linux-musl\"", "x y\""),
+                "not a file name",
+            ),
             (e.replace(r#""api":1,"#, ""), "malformed"),
             ("{".to_owned(), "not JSON"),
         ] {
@@ -538,8 +629,93 @@ mod tests {
         let cli = format!(
             r#"{{"schema_version":1,"version":"0.2.0","targets":{{"t":{{"file":"propel-t","sha256":"{SHA}"}}}}}}"#
         );
-        s.publish_signed(&k, CLI_REPO, "0.2.0", "cli.json", cli.into_bytes(), true);
+        s.publish_signed(&k, CLI_REPO, "0.2.0", "cli.json", cli.clone().into_bytes(), true);
         assert_eq!(r.cli(None).unwrap().version, "0.2.0");
+
+        // The trusted comment binds the asset and the release: another manifest signed by the
+        // same key, or this one signed for another release, is refused.
+        let resign = |trusted: &str, body: &[u8]| {
+            s.publish(CLI_REPO, "0.2.0", "cli.json", body.to_vec());
+            s.publish(
+                CLI_REPO,
+                "0.2.0",
+                "cli.json.minisig",
+                k.sign_as(body, trusted).into_bytes(),
+            );
+            r.cli(Some("0.2.0")).unwrap_err()
+        };
+        let e = resign("propel-engine v0.2.0 engine.json", cli.as_bytes());
+        assert_eq!(e.code, "download_failed");
+        assert!(
+            e.message.contains("cli.json is signed for something else"),
+            "{}",
+            e.message
+        );
+        let e = resign("cli.json", cli.as_bytes());
+        assert!(e.message.contains("something else"), "{}", e.message);
+        let e = resign("propel v0.1.0 cli.json", cli.as_bytes());
+        assert!(
+            e.message
+                .contains("signed for release v0.1.0, but says it is version 0.2.0"),
+            "{}",
+            e.message
+        );
+        let e = resign("propel 0.2.0 cli.json", cli.as_bytes());
+        assert!(e.message.contains("release 0.2.0"), "{}", e.message);
+        assert!(
+            resign("propel v0.2.0 cli.json", b"{}")
+                .message
+                .contains("malformed")
+        );
+        s.publish(CLI_REPO, "0.2.0", "cli.json", cli.clone().into_bytes());
+        s.publish(
+            CLI_REPO,
+            "0.2.0",
+            "cli.json.minisig",
+            k.sign_as(cli.as_bytes(), "propel  v0.2.0\tcli.json").into_bytes(),
+        );
+        assert_eq!(r.cli(Some("0.2.0")).unwrap().version, "0.2.0");
+        let e = r.engine(Some("0.2.0"));
+        assert!(e.is_ok());
+        s.publish(
+            ENGINE_REPO,
+            "0.2.0",
+            "engine.json.minisig",
+            k.sign_as(engine_json().as_bytes(), "x v0.1.0 engine.json")
+                .into_bytes(),
+        );
+        assert!(
+            r.engine(Some("0.2.0"))
+                .unwrap_err()
+                .message
+                .contains("release v0.1.0")
+        );
+        s.publish(
+            dev.repo,
+            "0.1.0",
+            "module.json.minisig",
+            k.sign_as(module_json().as_bytes(), "x v0.1.0 cli.json")
+                .into_bytes(),
+        );
+        assert!(
+            r.module(dev, None)
+                .unwrap_err()
+                .message
+                .contains("something else")
+        );
+        s.publish(
+            dev.repo,
+            "0.1.0",
+            "module.json.minisig",
+            k.sign_as(module_json().as_bytes(), "x v9.9.9 module.json")
+                .into_bytes(),
+        );
+        assert!(
+            r.module(dev, None)
+                .unwrap_err()
+                .message
+                .contains("release v9.9.9")
+        );
 
         // A signature from another key, or a manifest swapped after signing.
         let other = Keys::generate();

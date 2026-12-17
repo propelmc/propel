@@ -1,7 +1,8 @@
 //! File primitives with one shape on every platform: the single `fsync` ([`fsync`]), atomic
 //! replacement ([`write_atomic`]: temp file in the same directory, fsync, rename, then the
-//! directory's fsync on Unix), unique names for staging, exec bits, and the root lock that
-//! serializes every command that changes `<root>` ([`RootLock`]).
+//! directory's fsync on Unix), unique names for staging, exec bits, the ownership check for a
+//! file root may run ([`trusted_root_owned`]), and the root lock that serializes every command
+//! that changes `<root>` ([`RootLock`]).
 
 use crate::error::{Error, Result};
 use std::fs::{self, File, OpenOptions};
@@ -89,6 +90,29 @@ pub fn is_executable(path: &Path) -> bool {
     m.is_file() && runnable
 }
 
+/// Whether `path` is a regular file (not a link) that only `uid` (root: 0) can change: it and
+/// its directory are owned by `uid` and writable by neither group nor others. On Windows, where
+/// `propel` never runs anything as an administrator, any file.
+pub fn trusted_root_owned(path: &Path, uid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let locked = |m: &fs::Metadata| m.uid() == uid && m.mode() & 0o022 == 0;
+        let Some(dir) = path.parent() else {
+            return false;
+        };
+        match (fs::symlink_metadata(path), fs::metadata(dir)) {
+            (Ok(f), Ok(d)) => f.is_file() && locked(&f) && d.is_dir() && locked(&d),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = uid;
+        path.is_file()
+    }
+}
+
 /// Sets `rwxr-xr-x` on `path` (Unix; nothing to do on Windows).
 pub fn make_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -140,7 +164,7 @@ impl RootLock {
                         crate::error::code::IN_USE,
                         "another propel command is changing this installation",
                     )
-                    .with_hint("wait for it to finish, then run this again"));
+                    .with_hint("Wait for it to finish, then run this again"));
                 }
                 Err(fs::TryLockError::Error(e)) => return Err(Error::io(path.display(), &e)),
             }
@@ -210,6 +234,43 @@ mod tests {
         assert!(!is_executable(&d.path().join("missing")));
         assert!(make_executable(&d.path().join("missing")).is_err() || cfg!(windows));
         fsync_dir(d.path()).unwrap();
+    }
+
+    #[test]
+    fn only_owned_and_locked_files_are_trusted() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("lib");
+        fs::create_dir(&dir).unwrap();
+        let f = dir.join("propel-engine");
+        fs::write(&f, b"x").unwrap();
+        assert!(!trusted_root_owned(&dir.join("missing"), 0));
+        assert!(!trusted_root_owned(Path::new("/"), 0));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+            let me = fs::metadata(&f).unwrap().uid();
+            let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+            mode(&dir, 0o755);
+            mode(&f, 0o755);
+            assert!(trusted_root_owned(&f, me));
+            if me != 0 {
+                assert!(!trusted_root_owned(&f, 0), "not root's");
+            }
+            mode(&f, 0o775);
+            assert!(!trusted_root_owned(&f, me), "group-writable file");
+            mode(&f, 0o757);
+            assert!(!trusted_root_owned(&f, me), "world-writable file");
+            mode(&f, 0o755);
+            mode(&dir, 0o777);
+            assert!(!trusted_root_owned(&f, me), "world-writable directory");
+            mode(&dir, 0o755);
+            let link = dir.join("link");
+            symlink(&f, &link).unwrap();
+            assert!(!trusted_root_owned(&link, me), "a link");
+            assert!(!trusted_root_owned(&dir, me), "a directory");
+        }
+        #[cfg(not(unix))]
+        assert!(trusted_root_owned(&f, 0));
     }
 
     #[test]

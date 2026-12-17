@@ -5,11 +5,12 @@
 //! 1. `PROPEL_MODULE_<NAME>` (upper case, `-` as `_`): a developer's build; it must be an
 //!    executable file.
 //! 2. The installed module (`installed.json`): `<root>/modules/<name>/<version>/<entry>`.
-//! 3. `propel-<name>` in an absolute `PATH` entry (empty and relative entries such as `.` are
-//!    skipped, so the working directory never decides what runs; on Windows `.exe`, `.cmd` and
-//!    `.bat` only).
-//! 4. Otherwise: a first-party module gets "not installed, run `propel install <name>`"; any
-//!    other name the closest command as a suggestion.
+//! 3. `propel-<name>` in an absolute `PATH` entry ([`search_dirs`]: empty and relative entries
+//!    such as `.` are skipped, so the working directory never decides what runs; on Windows
+//!    `.exe`, `.cmd` and `.bat` only).
+//! 4. Otherwise: a first-party module gets "not installed, run 'propel install <name>'" (or,
+//!    before its first release, "isn't available yet"); any other name the closest command as
+//!    a suggestion.
 //!
 //! **`engine` is blocked**: `propel engine ...` is `invalid_argument` ("unrecognized
 //! subcommand") whatever is on `PATH` or in `<root>/engine/`. The engine is an implementation
@@ -19,15 +20,18 @@
 //! `PROPEL_ENGINE`, else the active engine in `installed.json`, else `propel-engine` on `PATH`
 //! (only when no managed engine is installed).
 //!
-//! **Handoff**: on Unix the module replaces `propel` (`exec`): its signals, terminal and exit
-//! status are its own. On Windows `propel` ignores Ctrl-C (`SetConsoleCtrlHandler`), waits, and
-//! exits with the module's 32-bit exit code. The module's environment is this one plus exactly
-//! `PROPEL_BIN`, `PROPEL_ENGINE`, `PROPEL_HOME`, `PROPEL_HOST`, `PROPEL_JSON`, `PROPEL_QUIET` and
-//! `PROPEL_VERBOSE`, each removed when it has no value, so a module that runs `propel` again
-//! doesn't pass its own flags on.
+//! [`module_overrides`] lists the `PROPEL_MODULE_*` variables resolution would honor (for
+//! `doctor`): not `PROPEL_MODULE_ENGINE`, a built-in's, or one that names no module.
+//!
+//! **Handoff** (through [`Ctx::exec`], which tests replace): on Unix the module replaces `propel`
+//! (`exec`): its signals, terminal and exit status are its own. On Windows `propel` ignores Ctrl-C
+//! (`SetConsoleCtrlHandler`), waits, and exits with the module's 32-bit exit code. The module's
+//! environment is this one plus exactly [`HANDOFF_VARS`] (`PROPEL_BIN`, `PROPEL_ENGINE`,
+//! `PROPEL_HOME`, `PROPEL_HOST`, `PROPEL_JSON`, `PROPEL_QUIET` and `PROPEL_VERBOSE`), each removed
+//! when it has no value, so a module that runs `propel` again doesn't pass its own flags on.
 
 use crate::cli::Global;
-use crate::ctx::{Ctx, Os};
+use crate::ctx::{Ctx, Env, Os};
 use crate::error::{Error, Result};
 use crate::manifest;
 use crate::paths::{join_entry, valid_module_name, validate_version};
@@ -97,6 +101,11 @@ pub fn resolve_engine(ctx: &Ctx, state: Option<&Installed>) -> Option<EngineBin>
     })
 }
 
+/// The directories of `PATH` value `path` a program is looked up in: its absolute entries.
+pub fn search_dirs(path: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+    std::env::split_paths(path).filter(|d| d.is_absolute())
+}
+
 /// The first runnable `program` in an absolute `PATH` entry.
 pub fn find_on_path(ctx: &Ctx, program: &str) -> Option<PathBuf> {
     let path = ctx.env.get("PATH")?;
@@ -107,14 +116,12 @@ pub fn find_on_path(ctx: &Ctx, program: &str) -> Option<PathBuf> {
             .collect(),
         _ => vec![program.to_owned()],
     };
-    std::env::split_paths(path)
-        .filter(|d| d.is_absolute())
-        .find_map(|d| {
-            names
-                .iter()
-                .map(|n| d.join(n))
-                .find(|p| crate::fsx::is_executable(p))
-        })
+    search_dirs(path).find_map(|d| {
+        names
+            .iter()
+            .map(|n| d.join(n))
+            .find(|p| crate::fsx::is_executable(p))
+    })
 }
 
 /// Where module `name` came from.
@@ -133,9 +140,35 @@ impl ModuleBin {
     }
 }
 
+const OVERRIDE_PREFIX: &str = "PROPEL_MODULE_";
+
 /// `PROPEL_MODULE_<NAME>` for module `name`.
 pub fn override_var(name: &str) -> String {
-    format!("PROPEL_MODULE_{}", name.to_ascii_uppercase().replace('-', "_"))
+    format!("{OVERRIDE_PREFIX}{}", name.to_ascii_uppercase().replace('-', "_"))
+}
+
+/// The non-empty `PROPEL_MODULE_<NAME>` variables in `env` that some `propel <name>` would
+/// honor, sorted: `(variable, value)`.
+pub fn module_overrides(env: &Env) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = env
+        .iter()
+        .filter_map(|(k, v)| {
+            let k = k.to_str()?;
+            let upper = if cfg!(windows) {
+                k.to_ascii_uppercase()
+            } else {
+                k.to_owned()
+            };
+            let name = upper.strip_prefix(OVERRIDE_PREFIX)?.to_ascii_lowercase();
+            let honored = valid_module_name(&name)
+                && name != BLOCKED
+                && !BUILTINS.contains(&name.as_str())
+                && override_var(&name) == upper;
+            (honored && !v.is_empty()).then(|| (k.to_owned(), v.to_string_lossy().into_owned()))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// The installed module `name`'s program (validated: a tampered state can't point outside).
@@ -169,7 +202,7 @@ pub fn resolve_module(ctx: &Ctx, state: &Result<Installed>, name: &str) -> Resul
                 manifest::title(name),
                 path.display()
             ))
-            .with_hint(format!("reinstall it: `propel install {name}`")));
+            .with_hint(format!("Reinstall it: 'propel install {name}'")));
         }
         return Ok(Some(ModuleBin::Installed { path, version }));
     }
@@ -182,16 +215,19 @@ pub fn handoff_env(
     global: &Global,
     engine: Option<&Path>,
 ) -> [(&'static str, Option<OsString>); 7] {
-    let verbose = (global.verbose > 0).then(|| global.verbose.to_string().into());
-    [
-        ("PROPEL_BIN", ctx.exe.clone().map(Into::into)),
-        ("PROPEL_ENGINE", engine.map(|p| p.as_os_str().to_owned())),
-        ("PROPEL_HOME", Some(ctx.root.path().as_os_str().to_owned())),
-        ("PROPEL_HOST", global.host.as_ref().map(Into::into)),
-        ("PROPEL_JSON", global.json.then(|| "1".into())),
-        ("PROPEL_QUIET", global.quiet.then(|| "1".into())),
-        ("PROPEL_VERBOSE", verbose),
-    ]
+    HANDOFF_VARS.map(|k| {
+        let v: Option<OsString> = match k {
+            "PROPEL_BIN" => ctx.exe.clone().map(Into::into),
+            "PROPEL_ENGINE" => engine.map(|p| p.as_os_str().to_owned()),
+            "PROPEL_HOME" => Some(ctx.root.path().as_os_str().to_owned()),
+            "PROPEL_HOST" => global.host.as_ref().map(Into::into),
+            "PROPEL_JSON" => global.json.then(|| "1".into()),
+            "PROPEL_QUIET" => global.quiet.then(|| "1".into()),
+            "PROPEL_VERBOSE" => (global.verbose > 0).then(|| global.verbose.to_string().into()),
+            other => unreachable!("{other} is a handoff variable without a value"),
+        };
+        (k, v)
+    })
 }
 
 /// The command that runs `program` with `args` as module.
@@ -222,7 +258,7 @@ pub fn unrecognized(name: &str, state: Option<&Installed>) -> Error {
         .iter()
         .map(|b| (*b).to_owned())
         .chain(modules)
-        .chain(manifest::MODULES.iter().map(|k| k.name.to_owned()))
+        .chain(manifest::released_names().into_iter().map(str::to_owned))
         .collect();
     let similar = clap::Command::new("propel")
         .disable_help_subcommand(true)
@@ -251,9 +287,10 @@ pub fn prepare(ctx: &Ctx, global: &Global, state: &Result<Installed>, args: &[Os
         _ => return Err(unrecognized(&lossy, state.as_ref().ok())),
     };
     let Some(bin) = resolve_module(ctx, state, name)? else {
-        if manifest::known(name).is_some() {
+        if let Some(k) = manifest::known(name) {
+            k.available()?;
             return Err(Error::invalid(format!("`propel {name}` is not installed"))
-                .with_hint(format!("run `propel install {name}`")));
+                .with_hint(format!("Run 'propel install {name}' to install it")));
         }
         return Err(unrecognized(name, state.as_ref().ok()));
     };
@@ -271,23 +308,26 @@ pub fn prepare(ctx: &Ctx, global: &Global, state: &Result<Installed>, args: &[Os
 pub fn run(ctx: &Ctx, global: &Global, state: &Result<Installed>, args: &[OsString]) -> Error {
     match prepare(ctx, global, state, args) {
         Ok(mut c) => {
-            let e = exec(&mut c);
+            let e = (ctx.exec)(&mut c);
             Error::unsupported(format!("can't run {}: {e}", Path::new(c.get_program()).display()))
         }
         Err(e) => e,
     }
 }
 
+/// Replaces this process with `c` (Unix); returns only when it can't.
 #[cfg(unix)]
-fn exec(c: &mut Command) -> std::io::Error {
+pub fn exec(c: &mut Command) -> std::io::Error {
     use std::io::Write;
     use std::os::unix::process::CommandExt;
     let _ = std::io::stdout().flush();
     c.exec()
 }
 
+/// Runs `c` and exits with its exit code, Ctrl-C left to it (Windows); returns only when it
+/// can't start.
 #[cfg(windows)]
-fn exec(c: &mut Command) -> std::io::Error {
+pub fn exec(c: &mut Command) -> std::io::Error {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;

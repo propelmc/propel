@@ -80,7 +80,7 @@ mod sh {
         // Again: the profile isn't touched twice; no modules: the next step is suggested.
         let (code, _, err) = run(&mut install_sh(&t), &[]);
         assert_eq!(code, 0, "{err}");
-        assert!(err.contains("Next  propel install dev"), "{err}");
+        assert!(err.contains("  ➜  Next  propel install dev"), "{err}");
         assert_eq!(std::fs::read_to_string(profile(&t)).unwrap(), p);
         assert!(!bin.join(".propel.new").exists());
     }
@@ -146,11 +146,84 @@ mod sh {
 
         let t = TestEnv::new();
         publish_this_propel(&t, "0.1.0");
-        t.server
-            .publish("propelmc/propel", "0.1.0", "SHA256SUMS", b"00  other\n".to_vec());
+        // Signed, so a minisign on PATH lets it through to the check that refuses it.
+        t.server.publish_signed(
+            &t.keys,
+            "propelmc/propel",
+            "0.1.0",
+            "SHA256SUMS",
+            b"00  other\n".to_vec(),
+            false,
+        );
         let (code, _, err) = run(&mut install_sh(&t), &[]);
         assert_eq!(code, 1);
         assert!(err.contains("this release has no build for"), "{err}");
+    }
+
+    /// A `minisign` on PATH that logs its arguments, then exits with `code`.
+    fn fake_minisign(t: &TestEnv, code: i32) -> PathBuf {
+        let log = t.dir.path().join("minisign.args");
+        std::fs::create_dir_all(t.path_dir()).unwrap();
+        propel::testkit::write_exe(
+            &t.path_dir().join("minisign"),
+            &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {code}\n", log.display()),
+        );
+        log
+    }
+
+    #[test]
+    fn signatures_are_checked_with_minisign() {
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let log = fake_minisign(&t, 0);
+        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        assert_eq!(code, 0, "{err}");
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            args.starts_with(&format!("-Vq -P {} -m ", key_line(&t.keys.public))),
+            "{args}"
+        );
+        assert!(args.trim_end().ends_with("/SHA256SUMS"), "{args}");
+        assert!(
+            t.server
+                .requests()
+                .iter()
+                .any(|r| r.ends_with("/SHA256SUMS.minisig")),
+            "the signature is downloaded next to SHA256SUMS"
+        );
+
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        fake_minisign(&t, 1);
+        let (code, _, err) = run(&mut install_sh(&t), &["dev"]);
+        assert_eq!(code, 1);
+        assert!(
+            err.contains("SHA256SUMS's signature doesn't verify with Propel's release key"),
+            "{err}"
+        );
+        assert!(!t.root().bin().join("propel").exists());
+    }
+
+    /// With the real minisign (CI's Linux job installs it), a signature by another key fails.
+    #[test]
+    fn real_minisign_refuses_another_key() {
+        if !["/usr/bin/minisign", "/bin/minisign"]
+            .iter()
+            .any(|p| Path::new(p).is_file())
+        {
+            return;
+        }
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        assert_eq!(code, 0, "Propel's key verifies: {err}");
+        let other = propel::testkit::Keys::generate();
+        let (code, _, err) = run(
+            install_sh(&t).env("PROPEL_INSTALL_PUBKEY", key_line(&other.public)),
+            &[],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("signature doesn't verify"), "{err}");
     }
 
     #[test]
@@ -163,37 +236,152 @@ mod sh {
 }
 
 #[cfg(windows)]
-#[test]
-fn install_ps1() {
-    let t = TestEnv::new();
-    publish_this_propel(&t, "0.1.0");
-    let gh = t.dir.path().join("github_path");
-    let mut c = Command::new("powershell.exe");
-    clean_env(&t, &mut c);
-    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(repo_file("install.ps1"))
-        .env("PROPEL_INSTALL_BASE", t.server.url(""))
-        .env("PROPEL_INSTALL_PUBKEY", key_line(&t.keys.public))
-        .env("GITHUB_PATH", &gh);
-    let (code, out, err) = common::run(&mut c, &["version"]);
-    // `propel install version`: `version` is no module, so the install step fails after propel is in place.
-    assert_eq!(code, 2, "{out}{err}");
-    let bin = t.root().bin();
-    assert!(bin.join("propel.exe").is_file());
-    assert!(bin.join("ppl.exe").is_file());
-    assert_eq!(
-        std::fs::read_to_string(&gh).unwrap().trim(),
-        bin.display().to_string()
-    );
-    // Again over the running copy's name: the old one is renamed aside.
-    let mut c = Command::new("powershell.exe");
-    clean_env(&t, &mut c);
-    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(repo_file("install.ps1"))
-        .env("PROPEL_INSTALL_BASE", t.server.url(""))
-        .env("PROPEL_INSTALL_PUBKEY", key_line(&t.keys.public))
-        .env("GITHUB_PATH", &gh);
-    let (code, _, err) = common::run(&mut c, &[]);
-    assert_eq!(code, 0, "{err}");
-    assert!(err.contains("Next  propel install dev"), "{err}");
+mod ps1 {
+    use super::*;
+    use common::run;
+
+    /// The PowerShells this machine has: Windows PowerShell 5.1, and PowerShell 7 when installed.
+    fn shells() -> Vec<&'static str> {
+        let mut v = vec!["powershell.exe"];
+        if Command::new("pwsh.exe")
+            .args(["-NoProfile", "-Command", "exit 0"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            v.push("pwsh.exe");
+        }
+        v
+    }
+
+    fn install_ps1(t: &TestEnv, shell: &str) -> Command {
+        let mut c = Command::new(shell);
+        clean_env(t, &mut c);
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(repo_file("install.ps1"))
+            .env("PROPEL_INSTALL_BASE", t.server.url(""))
+            .env("PROPEL_INSTALL_PUBKEY", key_line(&t.keys.public))
+            .env("GITHUB_PATH", t.dir.path().join("github_path"));
+        c
+    }
+
+    #[test]
+    fn installs_propel() {
+        for shell in shells() {
+            let t = TestEnv::new();
+            publish_this_propel(&t, "0.1.0");
+            let gh = t.dir.path().join("github_path");
+            let (code, out, err) = run(&mut install_ps1(&t, shell), &["version"]);
+            // `propel install version`: `version` is no module, so the install step fails after
+            // propel is in place, and its exit code is the script's.
+            assert_eq!(code, 2, "{shell}: {out}{err}");
+            let bin = t.root().bin();
+            assert!(bin.join("propel.exe").is_file());
+            assert!(bin.join("ppl.exe").is_file());
+            // The runner's TEMP may be an 8.3 short path, which PowerShell spells out in full.
+            let listed = std::fs::read_to_string(&gh).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(listed.trim()).unwrap(),
+                std::fs::canonicalize(&bin).unwrap(),
+                "{shell}"
+            );
+            // Again over the running copy's name: the old one is renamed aside.
+            let (code, _, err) = run(&mut install_ps1(&t, shell), &[]);
+            assert_eq!(code, 0, "{shell}: {err}");
+            assert!(err.contains("Next  propel install dev"), "{shell}: {err}");
+            // The new propel's first run (`--version`) removed what was renamed aside.
+            assert!(!bin.join("propel.exe.old").exists(), "{shell}");
+            assert!(!bin.join("ppl.exe.old").exists(), "{shell}");
+        }
+    }
+
+    #[test]
+    fn corrupt_or_missing_builds_install_nothing() {
+        for shell in shells() {
+            let t = TestEnv::new();
+            publish_this_propel(&t, "0.1.0");
+            t.server.publish(
+                "propelmc/propel",
+                "0.1.0",
+                "propel-x86_64-pc-windows-msvc.exe",
+                b"evil".to_vec(),
+            );
+            let (code, _, err) = run(&mut install_ps1(&t, shell), &[]);
+            assert_eq!(code, 1, "{shell}: {err}");
+            assert!(err.contains("the download is corrupt"), "{shell}: {err}");
+            assert!(!t.root().bin().join("propel.exe").exists());
+
+            let t = TestEnv::new();
+            publish_this_propel(&t, "0.1.0");
+            t.server.publish_signed(
+                &t.keys,
+                "propelmc/propel",
+                "0.1.0",
+                "SHA256SUMS",
+                b"00  other\n".to_vec(),
+                false,
+            );
+            let (code, _, err) = run(&mut install_ps1(&t, shell), &[]);
+            assert_eq!(code, 1, "{shell}: {err}");
+            assert!(err.contains("this release has no build for"), "{shell}: {err}");
+            assert!(!t.root().bin().join("propel.exe").exists());
+        }
+    }
+
+    #[test]
+    fn pinned_versions() {
+        for shell in shells() {
+            let t = TestEnv::new();
+            publish_this_propel(&t, "0.1.0");
+            let (code, _, err) = run(install_ps1(&t, shell).env("PROPEL_VERSION", "v0.1.0"), &[]);
+            assert_eq!(code, 0, "{shell}: {err}");
+            assert!(
+                t.server
+                    .requests()
+                    .iter()
+                    .any(|r| r == "/propelmc/propel/releases/download/v0.1.0/SHA256SUMS")
+            );
+            let (code, _, err) = run(install_ps1(&t, shell).env("PROPEL_VERSION", "9.9.9"), &[]);
+            assert_eq!(code, 1, "{shell}: {err}");
+            assert!(err.contains("couldn't download"), "{shell}: {err}");
+        }
+    }
+
+    /// A `minisign.cmd` on PATH that logs its arguments, then exits with `code`.
+    fn fake_minisign(t: &TestEnv, code: i32) -> PathBuf {
+        let log = t.dir.path().join("minisign.args");
+        std::fs::create_dir_all(t.path_dir()).unwrap();
+        std::fs::write(
+            t.path_dir().join("minisign.cmd"),
+            format!(
+                "@echo off\r\necho %*>> \"{}\"\r\nexit /b {code}\r\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        log
+    }
+
+    #[test]
+    fn signatures_are_checked_with_minisign() {
+        for shell in shells() {
+            let t = TestEnv::new();
+            publish_this_propel(&t, "0.1.0");
+            let log = fake_minisign(&t, 0);
+            let (code, _, err) = run(&mut install_ps1(&t, shell), &[]);
+            assert_eq!(code, 0, "{shell}: {err}");
+            let args = std::fs::read_to_string(&log).unwrap();
+            assert!(
+                args.starts_with(&format!("-Vq -P {} -m ", key_line(&t.keys.public))),
+                "{shell}: {args}"
+            );
+
+            let t = TestEnv::new();
+            publish_this_propel(&t, "0.1.0");
+            fake_minisign(&t, 1);
+            let (code, _, err) = run(&mut install_ps1(&t, shell), &[]);
+            assert_eq!(code, 1, "{shell}: {err}");
+            assert!(err.contains("signature doesn't verify"), "{shell}: {err}");
+            assert!(!t.root().bin().join("propel.exe").exists());
+        }
+    }
 }

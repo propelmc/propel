@@ -4,7 +4,8 @@
 //! [`run`] is the whole program, with its context ([`ctx::Ctx`]) and its stdout and stderr
 //! ([`ui::Sink`]) injected, so every command is tested in-process (testkit.rs). It never calls
 //! `process::exit` (but for a Windows module's exit code, dispatch.rs): the exit code it returns
-//! comes from the error's code ([`error::exit_code`]).
+//! comes from the error's code ([`error::exit_code`]). A declined question (`cancelled`) ends the
+//! view with propel-dev's `⚠ Cancelled` line instead of an error.
 
 pub mod archive;
 pub mod cli;
@@ -85,7 +86,7 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
     let mut r = commands::Run {
         ctx,
         global: &g,
-        ui: Ui::new(out.clone(), Style { color: ctx.color }, mode, ctx.tty),
+        ui: Ui::new(out.clone(), Style { color: ctx.color }, mode, ctx.tty).with_progress(err.clone()),
         out: out.clone(),
     };
     let result = match &cli.cmd {
@@ -97,12 +98,18 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
         Some(Cmd::Install(a)) => commands::install::run(&mut r, a),
         Some(Cmd::Update(a)) => commands::update::run(&mut r, a),
         Some(Cmd::Uninstall(a)) => commands::uninstall::run(&mut r, a),
-        Some(Cmd::Config(a)) => commands::config::run(&mut r, a),
+        Some(Cmd::Config(a)) => commands::config::run(&mut r, a, &state),
         Some(Cmd::Doctor) => commands::doctor::run(&mut r, &state),
         Some(Cmd::Version) => commands::version::run(&mut r, &state),
     };
     match result {
         Ok(code) => code,
+        // A question answered no: propel-dev's `⚠ Cancelled`, not a failure.
+        Err(e) if e.code == error::code::CANCELLED && !g.json => {
+            r.ui.cancelled();
+            r.ui.end_view();
+            e.exit_code()
+        }
         Err(e) => {
             ui::print_error(err, Style { color: ctx.color_err }, g.json, &e);
             e.exit_code()
@@ -141,7 +148,7 @@ fn clap_error(ctx: &Ctx, e: &clap::Error, args: &[OsString], out: &Sink, err: &S
                     err,
                     Style { color: false },
                     true,
-                    &Error::invalid(msg).with_hint("see `propel --help`"),
+                    &Error::invalid(msg).with_hint("Run 'propel --help' for the options"),
                 );
             } else {
                 ui::write(err, &rendered(ctx.color_err));

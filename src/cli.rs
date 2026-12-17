@@ -36,7 +36,7 @@ pub struct Global {
     /// Show more detail (repeat for more)
     #[arg(long, short, action = clap::ArgAction::Count, global = true)]
     pub verbose: u8,
-    /// The Propel daemon to use (passed on to modules as PROPEL_HOST)
+    /// The Propel server to use (passed on to modules as PROPEL_HOST)
     #[arg(long, global = true, value_name = "URL")]
     pub host: Option<String>,
 }

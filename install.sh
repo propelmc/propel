@@ -27,15 +27,19 @@ base=${PROPEL_INSTALL_BASE:-https://github.com}
 # Propel's release key (.github/minisign.pub; a test keeps the two equal).
 pubkey=${PROPEL_INSTALL_PUBKEY:-RWSW/U5hBC3JaXCLFFKD3rn/xzFEklS9x0yxHKzCKHE1aqvJxOxi8X9F}
 
+# The look of `propel`'s own lines (src/ui.rs): colors on a terminal with NO_COLOR unset or empty.
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
-  red=$(printf '\033[31m') green=$(printf '\033[32m') bold=$(printf '\033[1m') reset=$(printf '\033[0m')
+  red=$(printf '\033[31m') green=$(printf '\033[32m') cyan=$(printf '\033[36m')
+  bold=$(printf '\033[1m') dim=$(printf '\033[2m') white=$(printf '\033[97m') reset=$(printf '\033[0m')
 else
-  red='' green='' bold='' reset=''
+  red='' green='' cyan='' bold='' dim='' white='' reset=''
 fi
 say() { printf '  %s\n' "$*" >&2; }
 ok() { printf '  %s✓%s  %s\n' "$green" "$reset" "$*" >&2; }
+# `info LABEL VALUE`: `  ➜  LABEL  VALUE`, the arrow dim and the label bold bright white.
+info() { printf '  %s➜%s  %s%s%s  %s\n' "$dim" "$reset" "$bold$white" "$1" "$reset" "$2" >&2; }
 die() {
-  printf '\n  %s✗  %s%s\n' "$red" "$*" "$reset" >&2
+  printf '\n  %s✗%s  %s\n' "$red" "$reset" "$*" >&2
   [ -z "${tmp:-}" ] || rm -rf "$tmp"
   exit 1
 }
@@ -52,6 +56,10 @@ target() {
   case $os in
     Linux) echo "$arch-unknown-linux-musl" ;;
     Darwin)
+      # A shell running under Rosetta reports x86_64 on Apple silicon; the arm64 build runs natively.
+      if [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2> /dev/null)" = 1 ]; then
+        arch=aarch64
+      fi
       [ "$arch" = aarch64 ] || die "Propel needs a Mac with Apple silicon"
       echo aarch64-apple-darwin
       ;;
@@ -143,7 +151,7 @@ main() {
     url="$base/$repo/releases/latest/download"
   fi
 
-  printf '\n  %s✈  Propel installer%s\n\n' "$bold" "$reset" >&2
+  printf '\n  %s✈%s  %sPropel%s %sinstaller%s\n\n' "$cyan" "$reset" "$bold$cyan" "$reset" "$dim" "$reset" >&2
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/propel-install.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   trap 'rm -rf "$tmp"; exit 130' INT TERM
@@ -178,7 +186,9 @@ main() {
     fi
     exec "$bin/propel" install "$@"
   fi
-  printf '\n  Next  propel install dev\n\n' >&2
+  printf '\n' >&2
+  info Next 'propel install dev'
+  printf '\n' >&2
 }
 
 main "$@"

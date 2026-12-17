@@ -13,7 +13,11 @@
 //! - **Forward-compatible:** fields this build doesn't know are kept (`extra`) and written back.
 //!   A `schema_version` above 1 is refused (a newer `propel` wrote it): never rewritten.
 //! - **Atomic:** written through a temp file in `<root>`, fsync, rename ([`crate::fsx::write_atomic`]).
-//! - **Corruption** fails cleanly, naming the file, with a repair hint ([`load`]).
+//! - **Corruption** fails cleanly, naming the file, with a repair hint ([`load`]). That
+//!   includes a name or version that would be joined into a path but isn't one `propel`
+//!   writes ([`check`]): a module key that isn't a module name (or is `engine`), a version
+//!   that isn't semver, an entry that isn't a plain relative path. A hand-edited state can't
+//!   make `install` or `uninstall` remove, or `propel` run, anything outside `<root>`.
 //! - [`clean_staging`] removes `<root>/staging/` leftovers of an interrupted command (called
 //!   under the root lock).
 
@@ -119,7 +123,7 @@ pub fn load(root: &Root) -> Result<Installed> {
     };
     let corrupt = |why: String| {
         Error::internal(format!("{} is corrupt: {why}", path.display())).with_hint(format!(
-            "run `propel doctor`; to start over, remove {} and install your modules again",
+            "Run 'propel doctor'; to start over, remove {} and install your modules again",
             path.display()
         ))
     };
@@ -130,11 +134,33 @@ pub fn load(root: &Root) -> Result<Installed> {
                 "{} was written by a newer propel (schema version {n})",
                 path.display()
             ))
-            .with_hint("update propel: run the installer again (https://propelmc.dev)"));
+            .with_hint("Update propel: run the installer again (https://propelmc.dev)"));
         }
         _ => {}
     }
-    serde_json::from_value(v).map_err(|e| corrupt(e.to_string()))
+    let state: Installed = serde_json::from_value(v).map_err(|e| corrupt(e.to_string()))?;
+    check(&state).map_err(|e| corrupt(e.message))?;
+    Ok(state)
+}
+
+/// Every name and version in `state` that becomes a path is one `propel` could have written.
+pub fn check(state: &Installed) -> Result<()> {
+    use crate::paths::{valid_module_name, validate_entry, validate_version};
+    if let Some(e) = &state.engine {
+        let versions = [Some(&e.active), e.previous.as_ref(), e.provisioned.as_ref()];
+        for v in versions.into_iter().flatten() {
+            validate_version(v)?;
+        }
+    }
+    for (name, m) in &state.modules {
+        if !valid_module_name(name) || name == crate::dispatch::BLOCKED {
+            return Err(Error::invalid(format!("{name:?} is not a module name")));
+        }
+        validate_version(&m.version)?;
+        validate_version(&m.engine.min)?;
+        validate_entry(&m.entry)?;
+    }
+    Ok(())
 }
 
 /// Writes `state` under `root` atomically, recording this build as the front door's version.
@@ -292,6 +318,41 @@ mod tests {
         assert!(e.hint.unwrap().contains("propel doctor"));
         std::fs::write(r.installed_json(), r#"{"schema_version": 1, "modules": 5}"#).unwrap();
         assert!(load(&r).unwrap_err().message.contains("is corrupt"));
+    }
+
+    #[test]
+    fn paths_in_the_state_are_checked() {
+        let (_d, r) = root();
+        for (from, to, why) in [
+            (r#""dev": {"#, r#""..": {"#, "not a module name"),
+            (r#""dev": {"#, r#""engine": {"#, "not a module name"),
+            (
+                r#""version": "0.1.0","#,
+                r#""version": "../../..","#,
+                "not a version",
+            ),
+            (r#""version": "0.1.0","#, r#""version": "/","#, "not a version"),
+            (r#""active": "0.2.0""#, r#""active": "../x""#, "not a version"),
+            (r#""previous": null"#, r#""previous": "/tmp""#, "not a version"),
+            (
+                r#""previous": null"#,
+                r#""previous": null, "provisioned": "x""#,
+                "not a version",
+            ),
+            (r#""min": "0.2.0""#, r#""min": "soon""#, "not a version"),
+            (
+                r#""entry": "bin/propel-dev""#,
+                r#""entry": "../../bin/sh""#,
+                "leaves its directory",
+            ),
+        ] {
+            assert!(SPEC.contains(from), "{from}");
+            std::fs::write(r.installed_json(), SPEC.replacen(from, to, 1)).unwrap();
+            let e = load(&r).unwrap_err();
+            assert_eq!(e.code, "internal", "{to}");
+            assert!(e.message.contains("is corrupt"), "{to}: {}", e.message);
+            assert!(e.message.contains(why), "{to}: {}", e.message);
+        }
     }
 
     #[test]

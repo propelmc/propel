@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "each test binary uses a part")]
 
-use propel::testkit::{TestEnv, sha256};
+use propel::testkit::{ENGINE_TARGETS, TestEnv, sha256};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -98,39 +98,59 @@ esac
     );
 }
 
-/// This build of `propel` published as front door release `version` for every target, with
-/// `SHA256SUMS` (signed with `t`'s key) listing it.
+/// This build of `propel` published as front door release `version` for every target.
 pub fn publish_this_propel(t: &TestEnv, version: &str) {
-    let bin = std::fs::read(env!("CARGO_BIN_EXE_propel")).unwrap();
-    let mut sums = String::new();
-    let mut assets = vec!["SHA256SUMS", "SHA256SUMS.minisig"];
-    for target in [
-        "x86_64-unknown-linux-musl",
-        "aarch64-unknown-linux-musl",
-        "aarch64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-    ] {
+    publish_propel(t, version, &std::fs::read(env!("CARGO_BIN_EXE_propel")).unwrap());
+}
+
+/// `bin` published as front door release `version` (the latest) for every target, with
+/// `cli.json` and `SHA256SUMS`, each signed with `t`'s key. On Unix both are what the release
+/// workflow's scripts/cli-manifest.sh writes, so the installers and `propel update cli` are
+/// tested against the real format.
+pub fn publish_propel(t: &TestEnv, version: &str, bin: &[u8]) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut assets = vec![];
+    for target in ENGINE_TARGETS {
         let file = if target.contains("windows") {
             format!("propel-{target}.exe")
         } else {
             format!("propel-{target}")
         };
-        t.server.publish("propelmc/propel", version, &file, bin.clone());
-        sums.push_str(&format!("{}  {file}\n", sha256(&bin)));
-        assets.push(Box::leak(file.into_boxed_str()));
+        std::fs::write(dir.path().join(&file), bin).unwrap();
+        assets.push(file);
     }
-    t.server.publish(
-        "propelmc/propel",
-        version,
-        "SHA256SUMS",
-        sums.clone().into_bytes(),
-    );
-    t.server.publish(
-        "propelmc/propel",
-        version,
-        "SHA256SUMS.minisig",
-        t.keys.sign(sums.as_bytes()).into_bytes(),
-    );
+    if cfg!(unix) {
+        let o = std::process::Command::new(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cli-manifest.sh"),
+        )
+        .arg(dir.path())
+        .arg(version)
+        .output()
+        .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    } else {
+        let mut sums = String::new();
+        let mut targets = serde_json::Map::new();
+        for (target, file) in ENGINE_TARGETS.iter().zip(&assets) {
+            sums.push_str(&format!("{}  {file}\n", sha256(bin)));
+            targets.insert(
+                (*target).to_owned(),
+                serde_json::json!({ "file": file, "sha256": sha256(bin) }),
+            );
+        }
+        let m = serde_json::json!({ "schema_version": 1, "version": version, "targets": targets });
+        std::fs::write(dir.path().join("SHA256SUMS"), sums).unwrap();
+        std::fs::write(dir.path().join("cli.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    }
+    for f in &assets {
+        t.server.publish("propelmc/propel", version, f, bin.to_vec());
+    }
+    for f in ["SHA256SUMS", "cli.json"] {
+        let body = std::fs::read(dir.path().join(f)).unwrap();
+        t.server
+            .publish_signed(&t.keys, "propelmc/propel", version, f, body, true);
+    }
+    let assets: Vec<&str> = assets.iter().map(String::as_str).collect();
     t.server.latest("propelmc/propel", version, &assets);
 }
 

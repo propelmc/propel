@@ -62,7 +62,9 @@ pub enum Plan {
     Install(Engine),
 }
 
+/// `a` and `b` need different APIs: the one on the older API is updated first.
 fn conflict(a: &Need, b: &Need) -> Error {
+    let older = if a.api <= b.api { a } else { b };
     Error::invalid(format!(
         "{} needs Propel runtime API {}, but {} needs API {}: they can't be installed together",
         crate::manifest::title(&a.module),
@@ -70,7 +72,10 @@ fn conflict(a: &Need, b: &Need) -> Error {
         crate::manifest::title(&b.module),
         b.api
     ))
-    .with_hint("update the older one first: `propel update`")
+    .with_hint(format!(
+        "Run 'propel update {}' first, then this again",
+        older.module
+    ))
 }
 
 /// The requirement of `needs` together; `None` without modules.
@@ -96,13 +101,13 @@ fn unsatisfiable(req: &Requirement, latest: &Engine) -> Error {
             "{who} needs Propel runtime API {}, and the newest runtime ({}) speaks API {}",
             req.api, latest.version, latest.api
         ))
-        .with_hint(format!("update {who}: `propel update {}`", req.by))
+        .with_hint(format!("Run 'propel update {}' to update {who}", req.by))
     } else {
         Error::not_found(format!(
             "{who} needs Propel runtime {} or newer, and the newest released is {}",
             req.min, latest.version
         ))
-        .with_hint("try again once that runtime is released")
+        .with_hint("Try again once that runtime is released")
     }
 }
 
@@ -231,7 +236,16 @@ mod tests {
             e.message
         );
         assert!(e.message.contains("Propel Host needs API 2"), "{}", e.message);
-        assert!(e.hint.unwrap().contains("propel update"));
+        // The module on the older API is the one to update.
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("Run 'propel update dev' first, then this again")
+        );
+        let e = requirement(&[need("host", 2, "1.0.0"), need("dev", 1, "0.2.0")]).unwrap_err();
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("Run 'propel update dev' first, then this again")
+        );
     }
 
     #[test]

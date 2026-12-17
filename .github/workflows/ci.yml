@@ -78,6 +78,13 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # The installers check SHA256SUMS's signature only when minisign is on PATH: on Linux it is,
+      # so their tests run that check with the real tool (tests/installers.rs).
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y minisign > /dev/null
+          minisign -v
       - run: cargo clippy --all-targets -- -D warnings
       # Unit tests, the built binary end to end, and the installers (install.ps1 on Windows).
       - run: cargo test
@@ -113,9 +120,16 @@ jobs:
           ls -l "$bin"
           if [ "${{ matrix.target }}" = x86_64-unknown-linux-musl ]; then
             "$bin" --version
-            # A release build ignores the test hooks.
-            PROPEL_FAKE_RELEASES=http://127.0.0.1:1 PROPEL_HOME="$RUNNER_TEMP/p" "$bin" update --check --json > /dev/null 2> "$RUNNER_TEMP/err" || true
-            if grep -q 127.0.0.1 "$RUNNER_TEMP/err"; then cat "$RUNNER_TEMP/err"; exit 1; fi
+            # A release build ignores the test hooks (a debug build fails both checks).
+            v=$(PROPEL_FAKE_VERSION=9.9.9 PROPEL_HOME="$RUNNER_TEMP/p" "$bin" version --json | jq -r .cli.version)
+            if [ "$v" = 9.9.9 ]; then echo "::error::the release build honors PROPEL_FAKE_VERSION"; exit 1; fi
+            # A fetch failure is a row of the JSON on stdout: both streams are checked.
+            PROPEL_FAKE_RELEASES=http://127.0.0.1:1 PROPEL_HOME="$RUNNER_TEMP/p" "$bin" update --check --json > "$RUNNER_TEMP/out" 2>&1 || true
+            if grep -q 127.0.0.1 "$RUNNER_TEMP/out"; then
+              echo "::error::the release build honors PROPEL_FAKE_RELEASES"
+              cat "$RUNNER_TEMP/out"
+              exit 1
+            fi
           fi
 
   coverage:

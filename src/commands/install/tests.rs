@@ -39,7 +39,11 @@ fn specs() {
     );
     assert!(parse_spec("engine").unwrap_err().message.contains("not a module"));
     let e = parse_spec("devv").unwrap_err();
-    assert!(e.hint.unwrap().contains("dev, host"));
+    assert_eq!(e.hint.as_deref(), Some("The modules you can install: dev"));
+    // Propel Host is reserved, not released.
+    let e = parse_spec("host").unwrap_err();
+    assert_eq!(e.code, "not_found");
+    assert_eq!(e.message, "Propel Host isn't available yet");
 }
 
 #[test]
@@ -125,8 +129,10 @@ fn asks_before_sudo() {
     t.interactive = true;
     t.prompt.answer(Some(false));
     let o = t.run(&["install", "dev"]);
-    assert_eq!(o.code, 2);
-    assert!(o.err.contains("Cancelled"), "{}", o.err);
+    // Declining is propel-dev's `⚠ Cancelled` (exit 130), not an error.
+    assert_eq!(o.code, 130, "{o:?}");
+    assert!(o.out.ends_with("  ⚠  Cancelled\n\n"), "{}", o.out);
+    assert!(!o.err.contains("✗"), "{}", o.err);
     assert!(t.state().modules.is_empty());
     assert!(!t.root().module_dir("dev").join("0.1.0").exists());
     assert!(
@@ -546,12 +552,16 @@ fn propel_engine_override_leaves_the_runtime_alone() {
 #[test]
 fn several_modules_at_once() {
     let t = published();
-    t.publish_module("host", "0.1.0", 1, "0.2.0", true);
-    let o = t.run(&["install", "dev", "host", "--yes", "--quiet"]);
+    // Every name is checked before anything is installed.
+    let o = t.run(&["install", "dev", "host", "--yes"]);
+    assert_eq!(o.code, 5, "{o:?}");
+    assert!(o.err.contains("Propel Host isn't available yet"), "{}", o.err);
+    assert!(t.state().modules.is_empty() && t.runner.calls().is_empty());
+    let o = t.run(&["install", "dev", "dev@0.1.0", "--yes", "--quiet"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert_eq!(o.out, "");
     let s = t.state();
-    assert_eq!(s.modules.keys().collect::<Vec<_>>(), ["dev", "host"]);
+    assert_eq!(s.modules.keys().collect::<Vec<_>>(), ["dev"]);
     assert_eq!(
         t.runner
             .engine_calls()

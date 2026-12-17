@@ -50,7 +50,13 @@ function Install-Propel([string[]]$Modules) {
     if (-not ($Base.StartsWith('https://') -or $Base -match '^http://(127\.0\.0\.1|localhost):')) {
         Fail "PROPEL_INSTALL_BASE must be an https:// URL"
     }
-    $Root = if ($env:PROPEL_HOME) { [IO.Path]::GetFullPath($env:PROPEL_HOME) } else { Join-Path $env:LOCALAPPDATA 'propel' }
+    # A relative PROPEL_HOME is taken from PowerShell's current location ($PWD), which
+    # [IO.Path]::GetFullPath would ignore (the process's directory doesn't follow `cd`).
+    $Root = if ($env:PROPEL_HOME) {
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:PROPEL_HOME)
+    } else {
+        Join-Path $env:LOCALAPPDATA 'propel'
+    }
     $Bin = Join-Path $Root 'bin'
 
     $Arch = $env:PROCESSOR_ARCHITECTURE
@@ -66,6 +72,8 @@ function Install-Propel([string[]]$Modules) {
         "$Base/$Repo/releases/latest/download"
     }
 
+    # Plain ASCII glyphs (`ok`, `x`) and no colors, unlike install.sh: Windows PowerShell 5.1
+    # reads a BOM-less script as the ANSI code page and its console may not render them.
     [Console]::Error.WriteLine("`n  Propel installer`n")
     $Tmp = Join-Path ([IO.Path]::GetTempPath()) ("propel-install-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $Tmp | Out-Null
@@ -93,11 +101,21 @@ function Install-Propel([string[]]$Modules) {
         foreach ($name in 'propel.exe', 'ppl.exe') {
             $dest = Join-Path $Bin $name
             # A running propel.exe can't be replaced, but it can be renamed (`propel` removes the .old).
+            $old = "$dest.old"
+            $moved = $false
             if (Test-Path $dest) {
-                Remove-Item -Force "$dest.old" -ErrorAction SilentlyContinue
-                Move-Item -Force $dest "$dest.old"
+                Remove-Item -Force $old -ErrorAction SilentlyContinue
+                Move-Item -Force $dest $old
+                $moved = $true
             }
-            Copy-Item $Download $dest
+            try {
+                Copy-Item $Download $dest
+            } catch {
+                # Never leave no propel.exe: put the previous one back.
+                Remove-Item -Force $dest -ErrorAction SilentlyContinue
+                if ($moved) { Move-Item -Force $old $dest }
+                Fail "couldn't write ${dest}: $($_.Exception.Message)"
+            }
         }
     } finally {
         Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
@@ -110,12 +128,21 @@ function Install-Propel([string[]]$Modules) {
     if ($env:GITHUB_PATH) {
         Add-Content -Path $env:GITHUB_PATH -Value $Bin
     } elseif ($env:PROPEL_NO_MODIFY_PATH -ne '1') {
-        $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $Entries = @()
-        if ($UserPath) { $Entries = $UserPath -split ';' | Where-Object { $_ } }
-        if ($Entries -notcontains $Bin) {
-            [Environment]::SetEnvironmentVariable('Path', (@($Bin) + $Entries) -join ';', 'User')
-            [Console]::Error.WriteLine("  Added $Bin to your PATH (open a new terminal to use it)")
+        # Read and written through the registry: [Environment]'s Path comes back with %VARS%
+        # expanded and goes back as REG_SZ, which would freeze the user's REG_EXPAND_SZ entries.
+        $Key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+        try {
+            $UserPath = [string]$Key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $Entries = @($UserPath -split ';' | Where-Object { $_ })
+            if ($Entries -notcontains $Bin) {
+                $Key.SetValue('Path', ((@($Bin) + $Entries) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+                # Setting a user variable broadcasts WM_SETTINGCHANGE, so new terminals see the PATH.
+                [Environment]::SetEnvironmentVariable('PROPEL_INSTALL', '1', 'User')
+                [Environment]::SetEnvironmentVariable('PROPEL_INSTALL', $null, 'User')
+                [Console]::Error.WriteLine("  Added $Bin to your PATH (open a new terminal to use it)")
+            }
+        } finally {
+            $Key.Dispose()
         }
     }
     if (($env:Path -split ';') -notcontains $Bin) { $env:Path = "$Bin;$env:Path" }
@@ -123,8 +150,10 @@ function Install-Propel([string[]]$Modules) {
     return $Propel
 }
 
-# Run as a file (`powershell -File install.ps1 dev`, the GitHub Action), the exit code is the
-# result; through `iex` or a scriptblock, a failure is an error record and the window stays.
+# Run as a file (`powershell -File install.ps1 dev`, the GitHub Action), a failure is the exit
+# code; through `iex` or a scriptblock it is $LASTEXITCODE and the window stays. Success never
+# exits: under `iex` inside a script (a `shell: pwsh` step) $PSCommandPath is that script's, and
+# `exit 0` would end it before its next line.
 $AsFile = [bool]$PSCommandPath
 $Code = 0
 try {
@@ -141,5 +170,7 @@ try {
     [Console]::Error.WriteLine("`n  x  $Message`n")
     $Code = 1
 }
-if ($AsFile) { exit $Code }
-if ($Code -ne 0) { $global:LASTEXITCODE = $Code }
+if ($Code -ne 0) {
+    $global:LASTEXITCODE = $Code
+    if ($AsFile) { exit $Code }
+}

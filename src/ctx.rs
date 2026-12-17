@@ -1,7 +1,9 @@
 //! The machine `propel` runs on, injected: the platform, its environment, `<root>`, the
-//! release server and its trusted key, the system root, and the seams tests replace (the
-//! process [`Runner`], the [`Prompt`]). `lib.rs::run` takes a `&Ctx`, so every command runs
-//! in-process in tests against a temp root, a local HTTP server and a scripted runner.
+//! release server and its trusted key, the system root and who owns it, and the seams tests
+//! replace (the process [`Runner`], the [`Prompt`], the module handoff [`Exec`]). `lib.rs::run`
+//! takes a `&Ctx`, so every command runs in-process in tests against a temp root, a local HTTP
+//! server and a scripted runner, and a module "run" in-process is recorded, never `exec`ed over
+//! the test harness.
 //!
 //! [`Ctx::from_env`] reads the real machine. Debug builds (tests, `cargo run`) also honor
 //! `PROPEL_FAKE_*` hooks so the built binary can be driven end to end; release builds ignore
@@ -14,7 +16,7 @@
 //! | `PROPEL_FAKE_EUID` | the effective uid (Linux provisioning without root) |
 //! | `PROPEL_FAKE_RELEASES` | `https://github.com`, the release download base |
 //! | `PROPEL_FAKE_PUBKEY` | the compiled-in minisign key (a `minisign.pub` file) |
-//! | `PROPEL_FAKE_SYSROOT` | `/`, under which Linux system paths are looked up |
+//! | `PROPEL_FAKE_SYSROOT` | `/`, under which Linux system paths are looked up (and owned by this user, not root: [`Ctx::trusted_system_file`]) |
 //! | `PROPEL_FAKE_VERSION` | this build's version (self-update tests) |
 
 use crate::error::{Error, Result};
@@ -23,7 +25,8 @@ use crate::process::{RealRunner, Runner};
 use crate::ui::{Prompt, TtyPrompt};
 use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 /// The release key's public half (`.github/minisign.pub`), compiled in.
@@ -211,6 +214,9 @@ impl Probe {
     }
 }
 
+/// Hands the process over to a module's command (`dispatch::exec`); returns only on failure.
+pub type Exec = Box<dyn Fn(&mut Command) -> std::io::Error>;
+
 pub struct Ctx {
     pub platform: Platform,
     pub env: Env,
@@ -225,6 +231,9 @@ pub struct Ctx {
     /// `/`: Linux system paths (`/usr/local/lib/propel/...`, `/etc/systemd/...`) are joined
     /// under it.
     pub sysroot: PathBuf,
+    /// Who owns the system paths `propel` trusts to run as root: 0, but this user under a
+    /// fake sysroot.
+    pub system_uid: u32,
     /// This build's version.
     pub version: String,
     /// Colors on stdout (a terminal, `NO_COLOR` unset or empty).
@@ -240,6 +249,7 @@ pub struct Ctx {
     pub module_timeout: Duration,
     pub runner: Box<dyn Runner>,
     pub prompt: Box<dyn Prompt>,
+    pub exec: Exec,
 }
 
 impl std::fmt::Debug for Ctx {
@@ -284,6 +294,11 @@ impl Ctx {
             Some(p) => std::fs::read_to_string(&p).map_err(|e| Error::io(&p, &e))?,
             None => RELEASE_PUBKEY.to_owned(),
         };
+        let sysroot = hook("PROPEL_FAKE_SYSROOT");
+        let system_uid = match &sysroot {
+            Some(_) => probe.euid.unwrap_or(0),
+            None => 0,
+        };
         let no_color = env.non_empty("NO_COLOR").is_some();
         let ci = env.str("CI").is_some_and(|v| v != "false" && v != "0");
         Ok(Ctx {
@@ -293,7 +308,8 @@ impl Ctx {
             euid,
             releases: hook("PROPEL_FAKE_RELEASES").unwrap_or_else(|| RELEASES.to_owned()),
             pubkey,
-            sysroot: hook("PROPEL_FAKE_SYSROOT").map_or_else(|| PathBuf::from("/"), PathBuf::from),
+            sysroot: sysroot.map_or_else(|| PathBuf::from("/"), PathBuf::from),
+            system_uid,
             version: hook("PROPEL_FAKE_VERSION").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
             color: probe.stdout_tty && !no_color,
             color_err: probe.stderr_tty && !no_color,
@@ -303,6 +319,7 @@ impl Ctx {
             module_timeout: MODULE_DOCTOR_TIMEOUT,
             runner: Box::new(RealRunner),
             prompt: Box::new(TtyPrompt),
+            exec: Box::new(crate::dispatch::exec),
             env,
         })
     }
@@ -310,6 +327,13 @@ impl Ctx {
     /// A system path (`/usr/local/lib/propel/propel-engine`) under [`Ctx::sysroot`].
     pub fn system_path(&self, abs: &str) -> PathBuf {
         self.sysroot.join(abs.trim_start_matches('/'))
+    }
+
+    /// Whether the system file `path` (from [`Ctx::system_path`]) may be run as root: owned by
+    /// root, as is its directory, and neither writable by anyone else
+    /// ([`crate::fsx::trusted_root_owned`]).
+    pub fn trusted_system_file(&self, path: &Path) -> bool {
+        crate::fsx::trusted_root_owned(path, self.system_uid)
     }
 
     /// Root, by the effective uid (never on Windows or macOS, where it isn't asked).
@@ -410,6 +434,7 @@ mod tests {
         assert_eq!(c.platform.os, Os::Windows);
         assert!(c.is_root());
         assert_eq!(c.releases, "http://127.0.0.1:1");
+        assert_eq!(c.system_uid, 1000, "a fake sysroot is the user's own");
         assert!(c.pubkey.starts_with("untrusted comment: test"));
         assert_eq!(c.version, "9.9.9");
         assert_eq!(
@@ -426,6 +451,7 @@ mod tests {
         assert_eq!(c.pubkey, RELEASE_PUBKEY);
         assert_eq!(c.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(c.sysroot, PathBuf::from("/"));
+        assert_eq!(c.system_uid, 0);
 
         e.set("NO_COLOR", "1");
         e.set("CI", "false");

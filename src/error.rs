@@ -2,6 +2,10 @@
 //! "Error codes"), a message for people, an optional hint (the command that fixes it) and
 //! structured `details`.
 //!
+//! `propel`'s one code of its own is `cancelled` (exit 130, as propel-dev's `EXIT_CANCELLED`): a
+//! question answered no. It isn't a failure: `lib.rs::run` prints propel-dev's `⚠ Cancelled`
+//! line instead of an `✗`, and `--json` gets the usual error body.
+//!
 //! The process exit code comes from the code alone ([`exit_code`]), never ad hoc. An error the
 //! engine reported is relayed with its own code (see `engine.rs`), so a script sees the same
 //! codes from `propel` as from `propel-engine`. With `--json` the error is printed on stderr as
@@ -22,6 +26,8 @@ pub mod code {
     pub const IN_USE: &str = "in_use";
     pub const ENV_UNSUPPORTED: &str = "env_unsupported";
     pub const DOWNLOAD_FAILED: &str = "download_failed";
+    /// `propel`'s own: the user declined a question.
+    pub const CANCELLED: &str = "cancelled";
 }
 
 /// `(code, exit code, retryable)`: the engine's table (`docs/api-v1.md`), so relayed codes keep
@@ -53,6 +59,8 @@ const CODES: &[(&str, u8, bool)] = &[
     ("download_failed", 10, true),
     ("remote_fetch_failed", 10, true),
     ("remote_store_failed", 10, true),
+    // `propel`'s own (128 + SIGINT, as propel-dev's EXIT_CANCELLED).
+    ("cancelled", 130, false),
 ];
 
 /// The exit code of `code` (1 for a code this build doesn't know).
@@ -104,6 +112,11 @@ impl Error {
 
     pub fn not_found(message: impl Into<String>) -> Error {
         Error::new(code::NOT_FOUND, message)
+    }
+
+    /// `cancelled`: the user answered no to `message`'s question.
+    pub fn cancelled(message: impl Into<String>) -> Error {
+        Error::new(code::CANCELLED, message)
     }
 
     /// `download_failed` for `url`.
@@ -178,6 +191,8 @@ mod tests {
         assert_eq!(exit_code("not_found"), 5);
         assert_eq!(exit_code("env_unsupported"), 8);
         assert_eq!(exit_code("download_failed"), 10);
+        assert_eq!(exit_code("cancelled"), 130);
+        assert!(!retryable("cancelled"));
         assert_eq!(exit_code("something_new"), 1);
         assert!(retryable("download_failed"));
         assert!(!retryable("invalid_argument"));
@@ -204,6 +219,7 @@ mod tests {
         assert_eq!(Error::internal("a").code, code::INTERNAL);
         assert_eq!(Error::unsupported("a").code, code::ENV_UNSUPPORTED);
         assert_eq!(Error::not_found("a").code, code::NOT_FOUND);
+        assert_eq!(Error::cancelled("a").code, code::CANCELLED);
         let io = Error::io("/x", &std::io::Error::other("bad"));
         assert_eq!(io.message, "/x: bad");
         let d = Error::invalid("x").with_detail("one").with_detail("two");

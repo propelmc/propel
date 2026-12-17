@@ -2,12 +2,16 @@
 //! fails (warnings included), 1 when a check fails.
 //!
 //! 1. **Platform:** `installed.json` reads; `<root>/bin` is on `PATH`; the active engine
-//!    satisfies every module's `(api, min)`; `PROPEL_ENGINE`/`PROPEL_MODULE_*` overrides, as info.
+//!    satisfies every module's `(api, min)`; `PROPEL_ENGINE` and the `PROPEL_MODULE_*` overrides
+//!    dispatch honors (not `PROPEL_MODULE_ENGINE`, a built-in's or an invalid name's), as info.
 //! 2. **Runtime:** `<engine> doctor --json` (its rows, remedies in `propel` terms) and
 //!    `<engine> connect --no-start --json`, which never wakes a sleeping VM or daemon.
 //! 3. **Modules:** each module installed with `"doctor": true` runs `<entry> --doctor --json`
 //!    (10 s at most, with the handoff environment). Its stdout is `{"checks": [...]}` of rows
 //!    shaped as the engine's: `{id, title, status: pass|warn|fail|skip, summary, fix?, detail?}`.
+//!
+//! Every text a row takes from the engine or a module (summary, fix, detail) is put in `propel`
+//! terms (`engine::translate`).
 //!
 //! `--json` prints `{"schema": "propel.cli-doctor/v1", "ok", "checks": [{layer, id, title,
 //! status, summary, fix?, detail?}]}`; `status` adds `info` to the engine's values.
@@ -88,7 +92,7 @@ fn foreign(layer: &str, v: &Value) -> Row {
         status: Status::parse(s("status").unwrap_or("")),
         summary: translate(s("summary").unwrap_or("")),
         fix: s("fix").map(translate),
-        detail: s("detail").map(str::to_owned),
+        detail: s("detail").map(translate),
     }
 }
 
@@ -167,17 +171,7 @@ fn platform(r: &Run, state: &Result<Installed>) -> Vec<Row> {
             format!("the runtime is {}", std::path::Path::new(p).display()),
         ));
     }
-    let mut overrides: Vec<(String, String)> = ctx
-        .env
-        .iter()
-        .filter_map(|(k, v)| {
-            let k = k.to_str()?;
-            k.starts_with("PROPEL_MODULE_")
-                .then(|| (k.to_owned(), v.to_string_lossy().into_owned()))
-        })
-        .filter(|(_, v)| !v.is_empty())
-        .collect();
-    overrides.sort();
+    let overrides = dispatch::module_overrides(&ctx.env);
     for (k, v) in overrides {
         rows.push(row(
             "platform",
@@ -432,6 +426,7 @@ fn render(r: &mut Run, heading: &str, rows: &[Row]) {
 }
 
 pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
+    r.ui.header(&r.ctx.version);
     let sp = r.ui.spin("Checking…");
     let plat = platform(r, state);
     let rt = runtime(r, state);
@@ -453,7 +448,6 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
     if r.global.json {
         r.json(&json!({ "schema": "propel.cli-doctor/v1", "ok": failed == 0, "checks": all }));
     } else {
-        r.ui.header(&r.ctx.version);
         render(r, "Platform", &plat);
         render(r, "Runtime", &rt);
         for (n, rows) in &mods {

@@ -7,8 +7,10 @@
 //! Users never see the engine: an engine error is relayed with its code (and so its exit code),
 //! but its message and remedy are rewritten into `propel` terms by [`translate`] (`propel-engine
 //! setup` → `propel update engine`, `propel-engine vm config` → `propel config`, …), and any
-//! other mention of `propel-engine` becomes "the Propel runtime". `--verbose` adds the engine's
-//! own words as a detail line.
+//! other mention of `propel-engine` becomes "the Propel runtime". Every string in the error's
+//! `details` is translated too (`--json` prints them), and `--verbose` adds the engine's error
+//! code as a detail line. Through `sudo`, the engine's path follows `--`, so no path is read
+//! as one of sudo's options.
 
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
@@ -171,9 +173,9 @@ impl<'a> Engine<'a> {
         let mut c = if self.sudo {
             let sudo = crate::dispatch::find_on_path(self.ctx, "sudo").ok_or_else(|| {
                 Error::unsupported("this needs root, and sudo isn't installed")
-                    .with_hint("run the same command as root")
+                    .with_hint("Run the same command as root")
             })?;
-            Cmd::new(sudo).arg(self.path.as_os_str())
+            Cmd::new(sudo).arg("--").arg(self.path.as_os_str())
         } else {
             Cmd::new(&self.path)
         };
@@ -198,7 +200,7 @@ impl<'a> Engine<'a> {
                     "the Propel runtime ({}) can't be run: {e}",
                     self.path.display()
                 ))
-                .with_hint("reinstall it: `propel update engine`")
+                .with_hint("Reinstall it: 'propel update engine'")
             })
     }
 
@@ -289,11 +291,11 @@ impl<'a> Engine<'a> {
             for l in tail.iter().skip(tail.len().saturating_sub(5)) {
                 e = e.with_detail(translate(l));
             }
-            return e.with_hint("run `propel doctor`");
+            return e.with_hint("Run 'propel doctor'");
         };
         let code = b["code"].as_str().unwrap_or(crate::error::code::INTERNAL);
         let message = b["message"].as_str().unwrap_or("the Propel runtime failed");
-        let details = b.get("details").cloned().unwrap_or(Value::Null);
+        let details = translate_value(b.get("details").cloned().unwrap_or(Value::Null));
         let mut e = Error::new(code, translate(message)).with_details(details.clone());
         let remedy = ["remedy", "hint"]
             .iter()
@@ -303,9 +305,19 @@ impl<'a> Engine<'a> {
             e = e.with_hint(translate(r));
         }
         if self.verbose {
-            e = e.with_detail(format!("propel-engine: {message}"));
+            e = e.with_detail(format!("the Propel runtime's error: {code}"));
         }
         e
+    }
+}
+
+/// `v` with every string in it [`translate`]d.
+fn translate_value(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(translate(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(translate_value).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, translate_value(v))).collect()),
+        v => v,
     }
 }
 
@@ -390,7 +402,7 @@ mod tests {
             code: Some(8),
             stdout: Vec::new(),
             stderr: br#"progress one
-{"error":{"code":"env_unsupported","message":"KVM is missing: run `sudo propel-engine setup`","retryable":false,"details":{"remedy":"sudo propel-engine setup --ci"}}}
+{"error":{"code":"env_unsupported","message":"KVM is missing: run `sudo propel-engine setup`","retryable":false,"details":{"remedy":"sudo propel-engine setup --ci","id":"propel-vm (run `propel-engine setup` first)","dependents":["propel-engine vm stop",3],"n":2}}}
 "#
             .to_vec(),
             timed_out: false,
@@ -405,7 +417,21 @@ mod tests {
         assert_eq!(e.exit_code(), 8);
         assert_eq!(e.message, "KVM is missing: run `propel update engine`");
         assert_eq!(e.hint.as_deref(), Some("propel update engine"));
-        assert!(e.detail[0].starts_with("propel-engine: KVM"));
+        assert_eq!(e.detail, ["the Propel runtime's error: env_unsupported"]);
+        assert_eq!(
+            *e.details,
+            serde_json::json!({
+                "remedy": "propel update engine",
+                "id": "propel-vm (run `propel update engine` first)",
+                "dependents": ["propel doctor", 3],
+                "n": 2,
+            })
+        );
+        assert!(
+            !serde_json::to_string(&e.details)
+                .unwrap()
+                .contains("propel-engine")
+        );
         assert_eq!(lines, ["progress one"]);
         assert_eq!(t.runner.calls()[0].args, ["setup", "--json", "--ci"]);
     }
@@ -494,7 +520,9 @@ mod tests {
             .unwrap();
         let c = &t.runner.calls()[0];
         assert_eq!(c.program, sudo);
-        assert_eq!(c.args[0], "/e/propel-engine");
+        assert_eq!(c.args[..2], ["--", "/e/propel-engine"]);
+        assert_eq!(crate::testkit::engine_path(c), Path::new("/e/propel-engine"));
+        assert_eq!(crate::testkit::engine_args(c), ["version", "--json"]);
         // A runner that can't start it.
         let t = TestEnv::new();
         t.runner.fail_spawn("/e/broken");

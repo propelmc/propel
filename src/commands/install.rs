@@ -1,8 +1,9 @@
 //! `propel install <module>[@<version>]... [--yes]` (spec §3.4), and the lifecycle steps
 //! `propel update` shares:
 //!
-//! 1. The module must be a first-party one (`dev`, `host`); its `module.json` (latest, or tag
-//!    `v<version>`) is fetched and its signature verified.
+//! 1. The module must be a released first-party one (`dev`; `host` is reserved and says it
+//!    isn't available yet); its `module.json` (latest, or tag `v<version>`) is fetched and its
+//!    signature verified.
 //! 2. The solver (solver.rs) checks it against the installed modules and decides about the
 //!    engine: an active engine that fits stays (keep-if-satisfied); else the latest release is
 //!    downloaded, checked against its SHA-256 and placed in `<root>/engine/<version>/`. The old
@@ -11,14 +12,17 @@
 //!    checked, unpacked (archive.rs) and moved to `<root>/modules/<name>/<version>/`.
 //! 4. Host provisioning, when the engine is new or not set up: `<engine> setup --json` (`--ci`
 //!    in CI). On Linux setup needs root: as root it just runs; otherwise `propel` explains why,
-//!    asks (unless `--yes`), runs `sudo -v` on the terminal, then `sudo <engine> setup --json`.
-//!    Linux counts as set up when `/usr/local/lib/propel/propel-engine` (or
-//!    `/usr/local/bin/propel-engine`) is the active version and `propel.socket` is enabled;
-//!    macOS and Windows when `engine.provisioned` is the active version.
+//!    asks (unless `--yes`; a no is `cancelled`), runs `sudo -v` on the terminal, then
+//!    `sudo <engine> setup --json`. Linux counts as set up when a root-owned
+//!    `/usr/local/lib/propel/propel-engine` (or `/usr/local/bin/propel-engine`,
+//!    [`system_engines`]) is the active version and `propel.socket` is enabled; macOS and
+//!    Windows when `engine.provisioned` is the active version. `propel update engine` sets the
+//!    host up again whatever it looks like (`force`): the engine's own remedies point there.
 //! 5. A new engine is checked (`version --json`, `connect --no-start --json`). Any failure in 3–5
 //!    removes what this install created and leaves `installed.json` as it was, so the previous
-//!    engine stays active; when setup already ran with the new engine, the previous engine's
-//!    setup runs again to put the host back.
+//!    engine stays active; when the new engine's setup ran (even if it failed part way) and the
+//!    previous engine had been set up, the previous engine's setup runs again to put the host
+//!    back, with the root permission already granted (never a second question).
 //! 6. `installed.json` is committed atomically, then the module's superseded version is pruned.
 //!
 //! With `PROPEL_ENGINE` set, the engine is the developer's: steps 2, 4 and 5 are skipped.
@@ -66,11 +70,14 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
             "`engine` is not a module: Propel installs its runtime by itself",
         ));
     }
-    let known = manifest::known(name).ok_or_else(|| {
-        let names: Vec<&str> = manifest::MODULES.iter().map(|k| k.name).collect();
-        Error::invalid(format!("there is no Propel module called {name:?}"))
-            .with_hint(format!("the modules are: {}", names.join(", ")))
-    })?;
+    let known = manifest::known(name)
+        .ok_or_else(|| {
+            Error::invalid(format!("there is no Propel module called {name:?}")).with_hint(format!(
+                "The modules you can install: {}",
+                manifest::released_names().join(", ")
+            ))
+        })?
+        .available()?;
     if let Some(v) = version {
         validate_version(v)?;
     }
@@ -95,7 +102,7 @@ impl Txn {
         Ok(Txn {
             _lock: lock,
             state: state::load(&ctx.root)?,
-            http: Http::new(&ctx.version),
+            http: Http::for_ctx(ctx),
         })
     }
 
@@ -257,7 +264,23 @@ pub fn ensure_engine(
     Ok(step)
 }
 
-/// Whether the host must be (re)provisioned for `e`.
+/// The root-owned system copies of the engine the Linux service may run, in order of
+/// preference: only files root owns and no one else can write ([`Ctx::trusted_system_file`]),
+/// so root never runs a binary a user could replace.
+pub fn system_engines(ctx: &Ctx) -> impl Iterator<Item = PathBuf> + '_ {
+    SYSTEM_ENGINES
+        .iter()
+        .map(|p| ctx.system_path(p))
+        .filter(|p| ctx.trusted_system_file(p))
+}
+
+/// The system copy root runs ([`system_engines`]' first).
+pub fn system_engine(ctx: &Ctx) -> Option<PathBuf> {
+    system_engines(ctx).next()
+}
+
+/// Whether the host must be (re)provisioned for `e` (always when `changed`: a new engine, or
+/// `propel update engine` asking for it).
 pub fn needs_setup(ctx: &Ctx, e: &EngineState, changed: bool) -> bool {
     if changed {
         return true;
@@ -268,15 +291,28 @@ pub fn needs_setup(ctx: &Ctx, e: &EngineState, changed: bool) -> bool {
     if !e.linux_system_installed || std::fs::symlink_metadata(ctx.system_path(SOCKET_ENABLED)).is_err() {
         return true;
     }
-    !SYSTEM_ENGINES
-        .iter()
-        .map(|p| ctx.system_path(p))
-        .filter(|p| p.is_file())
-        .any(|p| {
-            Engine::new(ctx, &p)
-                .version()
-                .is_ok_and(|v| v.version == e.active)
-        })
+    !system_engines(ctx).any(|p| {
+        Engine::new(ctx, &p)
+            .version()
+            .is_ok_and(|v| v.version == e.active)
+    })
+}
+
+/// Has `sudo` check the password on the terminal (before any spinner draws), so the `sudo` runs
+/// after it don't ask. `why` says what root is for.
+pub fn sudo_validate(ctx: &Ctx, why: &str) -> Result<()> {
+    let sudo = find_on_path(ctx, "sudo").ok_or_else(|| {
+        Error::unsupported(format!("{why}, and sudo isn't installed"))
+            .with_hint("Run the same command as root")
+    })?;
+    let ok = ctx
+        .runner
+        .run(&Cmd::new(sudo).arg("-v").inherit(), &mut |_| {})
+        .is_ok_and(|o| o.success());
+    if !ok {
+        return Err(Error::unsupported(format!("{why}, and sudo didn't grant it")));
+    }
+    Ok(())
 }
 
 /// Root for Linux setup: asks (unless `yes`) and has `sudo` check the password on the terminal.
@@ -290,34 +326,26 @@ fn root_for_setup(r: &mut Run, yes: bool) -> Result<bool> {
     if !yes {
         if !ctx.interactive {
             return Err(Error::invalid(format!("{why}, and can't ask here"))
-                .with_hint("run it again with --yes to set it up with sudo"));
+                .with_hint("Run it again with --yes to set it up with sudo"));
         }
         r.ui.status(&format!("{why}."));
-        match ctx.prompt.confirm("Continue with sudo?", true, r.ui.style) {
-            Some(true) => {}
-            _ => {
-                return Err(Error::invalid("Cancelled: the Propel runtime is not set up")
-                    .with_hint("run the same command again when you're ready"));
-            }
+        if ctx.prompt.confirm("Continue with sudo?", true) != Some(true) {
+            return Err(Error::cancelled("The Propel runtime is not set up")
+                .with_hint("Run the same command again when you're ready"));
         }
     }
-    let sudo = find_on_path(ctx, "sudo").ok_or_else(|| {
-        Error::unsupported(format!("{why}, and sudo isn't installed"))
-            .with_hint("run the same command as root")
-    })?;
-    let ok = ctx
-        .runner
-        .run(&Cmd::new(sudo).arg("-v").inherit(), &mut |_| {})
-        .is_ok_and(|o| o.success());
-    if !ok {
-        return Err(Error::unsupported(format!("{why}, and sudo didn't grant it")));
-    }
+    sudo_validate(ctx, why)?;
     Ok(true)
 }
 
-/// Runs `<exe> setup --json`, as root on Linux.
+/// Runs `<exe> setup --json`, as root on Linux (asking first, unless `yes`).
 pub fn provision(r: &mut Run, exe: &Path, yes: bool) -> Result<Value> {
     let sudo = root_for_setup(r, yes)?;
+    run_setup(r, exe, sudo)
+}
+
+/// Runs `<exe> setup --json`, through `sudo` when `sudo` (already granted).
+fn run_setup(r: &mut Run, exe: &Path, sudo: bool) -> Result<Value> {
     let ctx = r.ctx;
     let t0 = Instant::now();
     let message = match ctx.platform.os {
@@ -352,16 +380,20 @@ pub fn verify_engine(r: &Run, exe: &Path, version: &str) -> Result<()> {
     e.connect_no_start().map(drop)
 }
 
-/// Undoes `step`: its engine directory goes, and when setup already ran with it, the previous
-/// engine's setup runs again (best effort).
-fn roll_back(r: &mut Run, step: &EngineStep, setup_ran: bool) -> Option<String> {
+/// Undoes `step`: its engine directory goes, and when setup ran with it (`setup_ran`: through
+/// `sudo` or not) and the previous engine had been set up, the previous engine's setup runs
+/// again the same way (best effort).
+fn roll_back(r: &mut Run, step: &EngineStep, setup_ran: Option<bool>) -> Option<String> {
     if let Some(d) = &step.created {
         let _ = fsx::remove_all(d);
     }
     let prev = step.before.as_ref()?;
-    if setup_ran {
+    let was_set_up = prev.provisioned.is_some() || prev.linux_system_installed;
+    if let Some(sudo) = setup_ran
+        && was_set_up
+    {
         let exe = r.ctx.root.engine_exe(&prev.active, &r.ctx.platform);
-        if let Err(e) = provision(r, &exe, true) {
+        if let Err(e) = run_setup(r, &exe, sudo) {
             r.ui.warning(&format!(
                 "Couldn't set Propel runtime {} up again: {}",
                 prev.active, e.message
@@ -371,8 +403,9 @@ fn roll_back(r: &mut Run, step: &EngineStep, setup_ran: bool) -> Option<String> 
     Some(prev.active.clone())
 }
 
-/// Provisions and checks `step`'s engine when needed; on failure rolls it back.
-pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool) -> Result<()> {
+/// Provisions and checks `step`'s engine when needed (always when `force`); on failure rolls
+/// it back.
+pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool, force: bool) -> Result<()> {
     if step.overridden.is_some() {
         return Ok(());
     }
@@ -380,7 +413,7 @@ pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool) -> Result<
         return Ok(());
     };
     let changed = step.installed.is_some();
-    if !needs_setup(r.ctx, &after, changed) {
+    if !needs_setup(r.ctx, &after, changed || force) {
         return Ok(());
     }
     let exe = r.ctx.root.engine_exe(&after.active, &r.ctx.platform);
@@ -391,15 +424,27 @@ pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool) -> Result<
         )),
         _ => e,
     };
-    let report = match provision(r, &exe, yes) {
+    let sudo = match root_for_setup(r, yes) {
+        Ok(s) => s,
+        Err(e) => {
+            let prev = if changed { roll_back(r, step, None) } else { None };
+            return Err(rolled(prev, e));
+        }
+    };
+    let report = match run_setup(r, &exe, sudo) {
         Ok(rep) => rep,
         Err(e) => {
-            let prev = if changed { roll_back(r, step, false) } else { None };
+            // Setup may have changed the host before it failed.
+            let prev = if changed {
+                roll_back(r, step, Some(sudo))
+            } else {
+                None
+            };
             return Err(rolled(prev, e));
         }
     };
     if changed && let Err(e) = verify_engine(r, &exe, &after.active) {
-        let prev = roll_back(r, step, true);
+        let prev = roll_back(r, step, Some(sudo));
         return Err(rolled(prev, e));
     }
     let a = step.after.as_mut().expect("checked above");
@@ -525,7 +570,7 @@ pub fn install_module(
             }
         }
     };
-    if let Err(e) = activate_engine(r, &mut step, yes) {
+    if let Err(e) = activate_engine(r, &mut step, yes, false) {
         if let Some(d) = &created {
             let _ = fsx::remove_all(d);
         }

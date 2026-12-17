@@ -4,20 +4,24 @@
 //! - A module: its latest release, through install's steps. The engine moves only when the
 //!   new version's `engine.min` needs it (keep-if-satisfied: no `assets_hash` churn).
 //! - `engine`: the newest engine every installed module accepts (solver.rs `Policy::Newest`),
-//!   with a warning that cached snapshots may be rebuilt. A host that isn't set up for the
-//!   active engine is set up again (the engine's error remedies point here).
+//!   with a warning that cached snapshots may be rebuilt. The host is always set up again for
+//!   it (setup is idempotent): the engine's "not set up" remedies point here.
 //! - `cli`: `propel` itself (below).
-//! - `--check`: what would change, touching nothing.
+//! - `--check`: what would change, touching nothing. With no module and no runtime there is no
+//!   runtime row (a bare `propel update` brings none); a release no installed module can use
+//!   isn't an update (`available: false`).
 //!
 //! A new engine that fails setup or its checks is rolled back (install.rs): the previous one
 //! stays active.
 //!
 //! **Self-update** replaces `<root>/bin/propel` (and a `ppl` that is a copy, not a link) with
-//! the release's binary, verified like every download. On Unix by an atomic rename. On Windows
-//! a running `.exe` can't be replaced but can be renamed: `propel.exe` becomes
-//! `propel.exe.old`, the new one takes its name, and the next `propel` run removes the `.old`
-//! files ([`remove_old_binaries`]). A `propel` installed some other way (no `<root>/bin/propel`)
-//! is left to whatever installed it.
+//! the release's binary, verified like every download. The new bytes are first copied (and
+//! fsynced) next to it as `.propel.new-<unique>`. On Unix an atomic rename then replaces it. On
+//! Windows a running `.exe` can't be replaced but can be renamed: `propel.exe` becomes
+//! `propel.exe.old`, the new copy takes its name (on failure the `.old` is renamed back), and
+//! the next `propel` run removes the `.old` files ([`remove_old_binaries`]). A `propel`
+//! installed some other way (no `<root>/bin/propel`, or a link there) is left to whatever
+//! installed it.
 
 use super::Run;
 use super::install::{self, Txn};
@@ -30,7 +34,7 @@ use crate::solver::{self, Policy};
 use crate::state;
 use semver::Version;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What `propel update` is asked to update.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,12 +53,12 @@ pub fn parse_target(t: Option<&str>, state: &state::Installed) -> Result<Target>
         Some(name) => {
             let spec = install::parse_spec(name)?;
             if spec.version.is_some() {
-                return Err(Error::invalid("`propel update` takes a module's name only")
-                    .with_hint(format!("to install a given version: `propel install {name}`")));
+                return Err(Error::invalid("'propel update' takes a module's name only")
+                    .with_hint(format!("To install a given version, run 'propel install {name}'")));
             }
             if !state.modules.contains_key(name) {
                 return Err(Error::not_found(format!("{} isn't installed", spec.known.title))
-                    .with_hint(format!("install it: `propel install {name}`")));
+                    .with_hint(format!("Run 'propel install {name}' to install it")));
             }
             Ok(Target::Module(name.to_owned()))
         }
@@ -86,20 +90,51 @@ pub fn replace_binaries(bin: &Path, new: &Path, os: Os) -> Result<()> {
             continue;
         };
         if meta.file_type().is_symlink() {
+            if i == 0 {
+                return Err(linked(&p));
+            }
+            // `ppl` linked to `propel` follows it.
             continue;
         }
-        let io = |e: std::io::Error| Error::io(p.display(), &e);
-        if os == Os::Windows {
-            let old = bin.join(format!("{n}.old"));
-            let _ = std::fs::remove_file(&old);
-            std::fs::rename(&p, &old).map_err(io)?;
-            std::fs::copy(new, &p).map_err(io)?;
-        } else {
-            let tmp = bin.join(format!(".{n}.new-{}", fsx::unique_name()));
-            std::fs::copy(new, &tmp).map_err(io)?;
-            fsx::make_executable(&tmp)?;
-            std::fs::rename(&tmp, &p).map_err(io)?;
+        let tmp = bin.join(format!(".{n}.new-{}", fsx::unique_name()));
+        let placed = place_copy(new, &tmp, &p, os);
+        if placed.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
+        placed?;
+    }
+    Ok(())
+}
+
+/// `<root>/bin/propel` is a link: whatever made it updates it.
+fn linked(p: &Path) -> Error {
+    let to = std::fs::read_link(p).map_or_else(|_| "elsewhere".to_owned(), |t| t.display().to_string());
+    Error::unsupported(format!(
+        "{} is a link to {to}, which propel doesn't replace",
+        p.display()
+    ))
+    .with_hint("Update it the way you installed it")
+}
+
+/// Copies `new` to `tmp` (synced, executable), then puts it in `p`'s place.
+fn place_copy(new: &Path, tmp: &Path, p: &Path, os: Os) -> Result<()> {
+    let io = |e: std::io::Error| Error::io(p.display(), &e);
+    std::fs::copy(new, tmp).map_err(io)?;
+    // Written to (Windows flushes only a handle that can write).
+    let f = std::fs::OpenOptions::new().write(true).open(tmp).map_err(io)?;
+    fsx::fsync(&f).map_err(io)?;
+    drop(f);
+    fsx::make_executable(tmp)?;
+    if os != Os::Windows {
+        return std::fs::rename(tmp, p).map_err(io);
+    }
+    // A running .exe can't be replaced, but can be renamed aside.
+    let old = PathBuf::from(format!("{}.old", p.display()));
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(p, &old).map_err(io)?;
+    if let Err(e) = std::fs::rename(tmp, p) {
+        let _ = std::fs::rename(&old, p);
+        return Err(io(e));
     }
     Ok(())
 }
@@ -119,12 +154,15 @@ pub fn self_update(r: &mut Run, txn: &Txn) -> Result<Value> {
     }
     let bin = ctx.root.bin();
     let exe = bin.join(ctx.platform.exe("propel"));
+    if std::fs::symlink_metadata(&exe).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(linked(&exe));
+    }
     if !exe.is_file() {
         return Err(Error::unsupported(format!(
             "propel {latest} is out, but this propel wasn't installed by Propel's installer (there is no {})",
             exe.display()
         ))
-        .with_hint("update it the way you installed it"));
+        .with_hint("Update it the way you installed it"));
     }
     let t = manifest::target(&m.targets, &ctx.platform.static_target()?, "propel")?;
     let sp = r.ui.spin(&format!("Downloading propel {latest}…"));
@@ -163,7 +201,9 @@ pub fn update_engine(r: &mut Run, txn: &mut Txn, yes: bool, explicit: bool) -> R
             old.active
         ));
     }
-    install::activate_engine(r, &mut step, yes)?;
+    // An explicit `propel update engine` sets the host up again: the engine's remedies for a
+    // host that isn't (or no longer) set up point here.
+    install::activate_engine(r, &mut step, yes, explicit)?;
     if step.after != txn.state.engine {
         txn.state.engine = step.after.clone();
         txn.save(ctx)?;
@@ -205,10 +245,11 @@ fn update_module(r: &mut Run, txn: &mut Txn, name: &str, yes: bool) -> Result<in
     install::install_module(r, txn, &m, Policy::KeepIfSatisfied, yes)
 }
 
-/// One line of `--check`.
-fn check_row(component: &str, current: Option<&str>, latest: Result<String>) -> Value {
+/// One line of `--check`; `latest` is `None` when no release fits.
+fn check_row(component: &str, current: Option<&str>, latest: Result<Option<String>>) -> Value {
     match latest {
-        Ok(l) => {
+        Ok(None) => json!({ "component": component, "current": current, "latest": null, "available": false }),
+        Ok(Some(l)) => {
             let available = match current {
                 None => true,
                 Some(c) => matches!((Version::parse(&l), Version::parse(c)), (Ok(l), Ok(c)) if l > c),
@@ -223,12 +264,13 @@ fn check_row(component: &str, current: Option<&str>, latest: Result<String>) -> 
 
 fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
     let ctx = r.ctx;
-    let http = crate::http::Http::new(&ctx.version);
+    let http = crate::http::Http::for_ctx(ctx);
     let rel = manifest::Releases {
         base: &ctx.releases,
         pubkey: &ctx.pubkey,
         http: &http,
     };
+    r.ui.header(&ctx.version);
     let sp = r.ui.spin("Checking for updates…");
     let mut rows = Vec::new();
     if matches!(target, Target::All | Target::Module(_)) {
@@ -239,7 +281,7 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
             let latest = manifest::known(name)
                 .ok_or_else(|| Error::invalid(format!("{name} is not a Propel module")))
                 .and_then(|k| rel.module(k, None))
-                .map(|m| m.version);
+                .map(|m| Some(m.version));
             rows.push(check_row(
                 name,
                 st.modules.get(name).map(|m| m.version.as_str()),
@@ -247,7 +289,9 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
             ));
         }
     }
-    if matches!(target, Target::All | Target::Engine) {
+    // As a bare `propel update`: nothing uses a runtime, so none comes.
+    let no_runtime = *target == Target::All && st.engine.is_none() && st.modules.is_empty();
+    if matches!(target, Target::All | Target::Engine) && !no_runtime {
         let active = st.engine.as_ref().map(|e| e.active.as_str());
         let latest = (|| {
             let req = solver::requirement(&install::needs(st, None, None)?)?;
@@ -257,12 +301,9 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
                 api: m.api,
             }
             .satisfies(req.as_ref());
-            // A release the modules can't use isn't an update for them.
-            Ok(if fits {
-                m.version
-            } else {
-                active.unwrap_or("").to_owned()
-            })
+            // A release the modules can't use isn't an update for them: the active engine stays
+            // the latest for them (none at all when there is no active one).
+            Ok(fits.then_some(m.version).or_else(|| active.map(str::to_owned)))
         })();
         rows.push(check_row("engine", active, latest));
     }
@@ -270,7 +311,7 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
         rows.push(check_row(
             "cli",
             Some(&ctx.version),
-            rel.cli(None).map(|m| m.version),
+            rel.cli(None).map(|m| Some(m.version)),
         ));
     }
     sp.finish();
@@ -278,7 +319,6 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
         r.json(&json!({ "schema": "propel.update/v1", "check": true, "updates": rows }));
         return Ok(0);
     }
-    r.ui.header(&ctx.version);
     let mut any = false;
     for row in &rows {
         let name = match row["component"].as_str().unwrap_or("") {
@@ -289,6 +329,8 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
         let current = row["current"].as_str().unwrap_or("not installed");
         if let Some(e) = row["error"].as_str() {
             r.ui.warning(&format!("{name}: {e}"));
+        } else if row["latest"].is_null() {
+            r.ui.status(&format!("{name}: no release fits the installed modules"));
         } else if row["available"] == true {
             any = true;
             r.ui.info(

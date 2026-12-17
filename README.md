@@ -15,15 +15,15 @@ curl -fsSL https://propelmc.dev/install.sh | sh -s -- dev       # macOS, Linux
 propel install dev        # a module (and the Propel runtime it needs)
 propel dev --help         # a module's own commands
 propel update [--check]   # modules, the runtime and propel itself
-propel config --memory 8  # the runtime's VM on macOS and Windows
+propel config --memory 8  # memory for Propel's servers (macOS)
 propel doctor             # what's wrong, and how to fix it
 propel version
 propel uninstall dev      # --all: Propel and everything it downloaded
 ```
 
-Every command takes `--json` (one JSON object on stdout; errors as `{"error": {…}}` on stderr),
-`-q` and `-v`. Propel lives in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows; `PROPEL_HOME`
-moves it).
+Every command takes `--json` (one JSON object on stdout; progress lines, then errors as
+`{"error": {…}}`, on stderr), `-q` and `-v`. Propel lives in `~/.propel`
+(`%LOCALAPPDATA%\propel` on Windows; `PROPEL_HOME` moves it).
 
 ## GitHub Actions
 

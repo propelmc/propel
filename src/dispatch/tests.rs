@@ -65,6 +65,40 @@ fn path_search_skips_relative_and_empty_entries() {
 }
 
 #[test]
+fn only_absolute_path_entries_are_searched() {
+    let abs = std::env::temp_dir();
+    let path = std::env::join_paths([
+        std::path::PathBuf::from(""),
+        ".".into(),
+        "rel".into(),
+        "../up".into(),
+        abs.clone(),
+    ])
+    .unwrap();
+    assert_eq!(search_dirs(&path).collect::<Vec<_>>(), [abs]);
+}
+
+#[test]
+fn a_relative_path_entry_never_finds_a_program() {
+    // A real directory, reached through a relative entry (from the working directory): the
+    // program in it is not found.
+    let mut t = TestEnv::new();
+    let cwd = std::env::current_dir().unwrap();
+    let here = tempfile::tempdir_in(&cwd).unwrap();
+    write_exe(&here.path().join("propel-x"), "");
+    let rel = here.path().strip_prefix(&cwd).unwrap().to_path_buf();
+    assert!(rel.is_relative() && rel.join("propel-x").is_file());
+    t.env
+        .set("PATH", std::env::join_paths([rel.clone(), ".".into()]).unwrap());
+    assert_eq!(find_on_path(&t.ctx(), "propel-x"), None);
+    t.env.set("PATH", here.path());
+    assert_eq!(
+        find_on_path(&t.ctx(), "propel-x"),
+        Some(here.path().join("propel-x"))
+    );
+}
+
+#[test]
 fn windows_runs_exe_cmd_and_bat_only() {
     let mut t = TestEnv::new();
     t.platform = Platform {
@@ -85,6 +119,28 @@ fn windows_runs_exe_cmd_and_bat_only() {
 fn override_variables() {
     assert_eq!(override_var("dev"), "PROPEL_MODULE_DEV");
     assert_eq!(override_var("my-mod"), "PROPEL_MODULE_MY_MOD");
+    let env = crate::ctx::Env::from_pairs([
+        ("PROPEL_MODULE_DEV", "/b/dev"),
+        ("PROPEL_MODULE_MY_MOD", "/b/m"),
+        ("PROPEL_MODULE_ENGINE", "/b/engine"),
+        ("PROPEL_MODULE_INSTALL", "/b/install"),
+        ("PROPEL_MODULE_", "/b/none"),
+        ("PROPEL_MODULE_A-B", "/b/dash"),
+        ("PROPEL_MODULE_X.Y", "/b/dot"),
+        ("PROPEL_MODULE_EMPTY", ""),
+        ("PROPEL_ENGINE", "/b/e"),
+        ("OTHER", "x"),
+    ]);
+    assert_eq!(
+        module_overrides(&env),
+        [
+            ("PROPEL_MODULE_DEV".to_owned(), "/b/dev".to_owned()),
+            ("PROPEL_MODULE_MY_MOD".to_owned(), "/b/m".to_owned()),
+        ]
+    );
+    // Unix names are case-sensitive: resolution never reads this one.
+    let lower = crate::ctx::Env::from_pairs([("PROPEL_MODULE_Dev", "/b/dev")]);
+    assert_eq!(module_overrides(&lower).len(), usize::from(cfg!(windows)));
 }
 
 #[test]
@@ -200,6 +256,9 @@ fn handoff_sets_exactly_seven_variables() {
     want.sort();
     assert_eq!(got, want);
     assert_eq!(HANDOFF_VARS.len(), 7);
+    // HANDOFF_VARS is the list: every name the handoff sets, in its order.
+    let names: Vec<&str> = handoff_env(&ctx, &g, None).iter().map(|(k, _)| *k).collect();
+    assert_eq!(names, HANDOFF_VARS);
 
     // Absent flags are removed, not inherited.
     let c = command(&ctx, &global(), None, Path::new("/m/x"), &[]);
@@ -265,11 +324,15 @@ fn not_installed_and_typos() {
     let o = t.run(&["dev", "new"]);
     assert_eq!(o.code, 2);
     assert!(o.err.contains("`propel dev` is not installed"), "{}", o.err);
-    assert!(o.err.contains("run `propel install dev`"));
+    assert!(o.err.contains("Run 'propel install dev' to install it"));
     let o = t.run(&["instal", "dev"]);
     assert!(o.err.contains("did you mean `propel install`?"), "{}", o.err);
+    // Propel Host has no release yet: no suggestion, and a clear answer for its name.
     let o = t.run(&["hots"]);
-    assert!(o.err.contains("did you mean `propel host`?"), "{}", o.err);
+    assert!(!o.err.contains("propel host"), "{}", o.err);
+    let o = t.run(&["host"]);
+    assert_eq!(o.code, 5);
+    assert!(o.err.contains("Propel Host isn't available yet"), "{}", o.err);
     let o = t.run(&["zzzzzz"]);
     assert!(o.err.contains("see `propel --help`"), "{}", o.err);
     let mut s = installed(None, &[]);
@@ -296,6 +359,27 @@ fn prepared_commands_carry_the_engine() {
     assert_eq!(Path::new(engine), t.root().engine_exe("0.2.0", &t.platform));
 }
 
+#[test]
+fn an_in_process_run_records_the_handoff() {
+    let t = TestEnv::new();
+    let mut s = installed(Some("0.2.0"), &[]);
+    t.installed_module(&mut s, "dev", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    let o = t.run(&["--json", "dev", "new", "x"]);
+    assert_ne!(o.code, 0);
+    assert!(o.err.contains(crate::testkit::EXEC_RECORDED), "{}", o.err);
+    let h = t.handoffs();
+    assert_eq!(h.len(), 1);
+    assert_eq!(
+        h[0].program,
+        t.root().module_version_dir("dev", "0.1.0").join("bin/propel-dev")
+    );
+    assert_eq!(h[0].args, os(&["new", "x"]));
+    assert!(h[0].env.contains(&("PROPEL_JSON".into(), Some("1".into()))));
+    let names: Vec<_> = h[0].env.iter().map(|(k, _)| k.clone()).collect();
+    assert_eq!(names, HANDOFF_VARS.map(OsString::from));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_module_that_cant_start() {
@@ -306,7 +390,8 @@ fn a_module_that_cant_start() {
     use std::os::unix::fs::PermissionsExt;
     let p = t.root().module_version_dir("dev", "0.1.0").join("bin/propel-dev");
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let ctx = t.ctx();
+    let mut ctx = t.ctx();
+    ctx.exec = Box::new(exec);
     let e = run(&ctx, &global(), &Ok(s), &os(&["dev"]));
     assert_eq!(e.code, "env_unsupported");
     assert!(e.message.starts_with("can't run"), "{}", e.message);

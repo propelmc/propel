@@ -1,11 +1,18 @@
 //! Unpacks a module archive (`.tar.gz`/`.tgz` or `.zip`) into an empty staging directory, never
 //! writing outside it ("zip slip"):
 //!
-//! - an entry's path is relative, `/`-separated, without `..`, a drive or a `\`;
+//! - an entry's path is relative, `/`-separated, without `..`, a drive or a `\`, and every
+//!   component is a portable file name ([`crate::paths::component_problem`]: no Windows device
+//!   name, no trailing dot or space). `paths::validate_entry` holds a manifest's `entry` to the
+//!   same rules, but also refuses `.` and empty components, which an archive's names have
+//!   (`./bin/`);
 //! - no entry is written through a link or over an existing file (parents are checked one
 //!   component at a time, files are created new);
-//! - a symlink's target is relative and, resolved from the link's own directory, stays inside
-//!   (Unix only: an archive with a symlink is refused on Windows);
+//! - a symlink's target is relative, its `..` components come first (`../../lib/x`, never
+//!   `a/../x`) and don't climb above the archive from the link's own directory (Unix only: an
+//!   archive with a symlink is refused on Windows). With `..` only as a leading run, and every
+//!   parent a real directory, no chain of links can leave: a `..` after a component that is
+//!   itself a link (`p -> ..`, then `p/../x`) would climb from where `p` points, not from `p`;
 //! - hard links, devices and FIFOs are refused;
 //! - modes keep only the exec bits (`0o755` or `0o644`: no setuid, no world-writable files).
 //!
@@ -53,7 +60,12 @@ fn components(name: &str) -> Result<Vec<String>> {
         match c {
             "" | "." => {}
             ".." => return Err(refuse(name, "leaves the archive")),
-            c => out.push(c.to_owned()),
+            c => {
+                if let Some(why) = crate::paths::component_problem(c) {
+                    return Err(refuse(name, &format!("has a component that {why}")));
+                }
+                out.push(c.to_owned());
+            }
         }
     }
     Ok(out)
@@ -96,20 +108,27 @@ fn write_file(dest: &Path, parts: &[String], name: &str, data: &mut dyn Read, mo
     Ok(())
 }
 
-/// Checks that `target`, resolved from the directory of the link at `parts`, stays inside.
+/// Checks that `target`, resolved from the directory of the link at `parts`, stays inside:
+/// relative, its `..` a leading run no longer than the link's depth.
 fn check_link(parts: &[String], target: &str, name: &str) -> Result<()> {
+    let outside = || refuse(name, &format!("links to {target:?}, outside the archive"));
     if target.is_empty() || target.starts_with('/') || target.contains('\\') || target.contains(':') {
-        return Err(refuse(name, &format!("links to {target:?}, outside the archive")));
+        return Err(outside());
     }
     let mut depth = parts.len().saturating_sub(1);
+    let mut descended = false;
     for c in target.split('/') {
         match c {
             "" | "." => {}
-            ".." if depth == 0 => {
-                return Err(refuse(name, &format!("links to {target:?}, outside the archive")));
+            ".." if descended => {
+                return Err(refuse(
+                    name,
+                    &format!("links to {target:?}, which climbs back after descending"),
+                ));
             }
+            ".." if depth == 0 => return Err(outside()),
             ".." => depth -= 1,
-            _ => depth += 1,
+            _ => descended = true,
         }
     }
     Ok(())
@@ -264,12 +283,16 @@ mod tests {
             Entry::File("lib/real", b"x", 0o644),
             Entry::Symlink("bin/alias", "../lib/real"),
             Entry::Symlink("here", "lib/./real"),
+            Entry::Symlink("a/b/up", "../../lib/real"),
+            Entry::Symlink("a/b/root", "./../.."),
         ];
         for (kind, bytes) in [(Kind::TarGz, tar_gz(&entries)), (Kind::Zip, zip_file(&entries))] {
             let (d, r) = unpack(kind, &bytes);
             r.unwrap();
             assert_eq!(fs::read(d.path().join("x/bin/alias")).unwrap(), b"x");
             assert_eq!(fs::read(d.path().join("x/here")).unwrap(), b"x");
+            assert_eq!(fs::read(d.path().join("x/a/b/up")).unwrap(), b"x");
+            assert_eq!(fs::read(d.path().join("x/a/b/root/lib/real")).unwrap(), b"x");
         }
     }
 
@@ -297,6 +320,26 @@ mod tests {
                 "outside the archive",
             ),
             (vec![Entry::Symlink("empty", "")], "outside the archive"),
+            // A chain: `a/p` is the archive's root, so `a/p/..` is its parent.
+            (
+                vec![
+                    Entry::Dir("a/"),
+                    Entry::Symlink("a/p", ".."),
+                    Entry::Symlink("esc", "a/p/../SECRET"),
+                ],
+                if cfg!(unix) { "climbs back" } else { "Windows" },
+            ),
+            (
+                vec![
+                    Entry::Dir("a/"),
+                    Entry::Symlink("a/p", ".."),
+                    Entry::Symlink("bin/run", "../a/p/../SECRET"),
+                ],
+                if cfg!(unix) { "climbs back" } else { "Windows" },
+            ),
+            (vec![Entry::Symlink("x", "lib/../real")], "climbs back"),
+            (vec![Entry::File("bin/NUL", b"x", 0o644)], "device name"),
+            (vec![Entry::File("bin/x.", b"x", 0o644)], "dot or a space"),
             // A link to a directory, then a file through it.
             (
                 vec![Entry::Symlink("lnk", "."), Entry::File("lnk/x", b"x", 0o644)],

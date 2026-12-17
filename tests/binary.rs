@@ -6,13 +6,12 @@ mod common;
 #[cfg(unix)]
 use common::publish_script_engine;
 use common::{propel, run};
+use propel::testkit::TestEnv;
 #[cfg(unix)]
 use propel::testkit::write_exe;
-use propel::testkit::{Server, TestEnv};
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
-#[cfg(unix)]
 use std::process::Command;
 
 #[test]
@@ -129,8 +128,10 @@ fn modules_get_the_handoff_and_their_exit_code() {
         .permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut p, 0o644);
     std::fs::set_permissions(t.path_dir().join("propel-host"), p).unwrap();
+    // Not runnable, so not found: Propel Host has no release to install yet.
     let (code, _, err) = run(&mut propel(&t), &["host"]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 5, "{err}");
+    assert!(err.contains("Propel Host isn't available yet"), "{err}");
 }
 
 #[cfg(unix)]
@@ -182,17 +183,74 @@ fn installs_and_runs_a_module() {
 #[test]
 fn downloads_fail_cleanly() {
     let t = TestEnv::new();
-    let dead = Server::start();
-    let url = dead.url("");
-    drop(dead);
+    // A port nothing listens on: bound, then let go.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    drop(l);
     let (code, _, err) = run(
         propel(&t).env("PROPEL_FAKE_RELEASES", &url),
         &["install", "dev", "--yes", "--json"],
     );
     assert_eq!(code, 10, "{err}");
-    let v: serde_json::Value = serde_json::from_str(err.trim()).unwrap();
+    // `--json` progress lines come first; the error body is the last line.
+    assert!(err.starts_with("  Looking up Propel Dev…\n"), "{err}");
+    let last = err.trim().lines().last().unwrap();
+    let v: serde_json::Value = serde_json::from_str(last).unwrap();
     assert_eq!(v["error"]["code"], "download_failed");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains(&url), "{msg}");
+    assert!(!msg.contains("404"), "a connection error, not an answer: {msg}");
     assert!(!Path::new(&t.root().installed_json()).exists());
+
+    // The same from a release server that answers 404.
+    let t = TestEnv::new();
+    let (code, _, err) = run(&mut propel(&t), &["install", "dev", "--yes", "--json"]);
+    assert_eq!(code, 10, "{err}");
+    assert!(err.contains("404"), "{err}");
+}
+
+/// `propel update cli` end to end, against the release scripts' cli.json (tests/common). On
+/// Windows the running `propel.exe` is renamed aside, the new one takes its name, and the next
+/// run removes the `.old` files.
+#[test]
+fn self_update_replaces_the_running_binary() {
+    let t = TestEnv::new();
+    let me = std::fs::read(env!("CARGO_BIN_EXE_propel")).unwrap();
+    let bin = t.root().bin();
+    let names = if cfg!(windows) {
+        ["propel.exe", "ppl.exe"]
+    } else {
+        ["propel", "ppl"]
+    };
+    for n in names {
+        propel::testkit::write_exe(&bin.join(n), "");
+        std::fs::write(bin.join(n), &me).unwrap();
+    }
+    common::publish_propel(&t, "0.2.0", &me);
+    let exe = bin.join(names[0]);
+    let mut c = Command::new(&exe);
+    common::clean_env(&t, &mut c);
+    let (code, out, err) = run(
+        c.env("PROPEL_FAKE_VERSION", "0.0.1"),
+        &["update", "cli", "--yes", "--json"],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["cli"]["version"], "0.2.0", "{out}");
+    assert_eq!(v["cli"]["changed"], true, "{out}");
+    assert_eq!(std::fs::read(&exe).unwrap(), me);
+    if cfg!(windows) {
+        assert!(bin.join("propel.exe.old").is_file());
+        assert!(bin.join("ppl.exe.old").is_file());
+    }
+
+    let mut c = Command::new(&exe);
+    common::clean_env(&t, &mut c);
+    let (code, _, err) = run(&mut c, &["--version"]);
+    assert_eq!(code, 0, "{err}");
+    for n in names {
+        assert!(!bin.join(format!("{n}.old")).exists(), "{n}.old");
+    }
 }
 
 #[cfg(windows)]

@@ -157,9 +157,16 @@ fn compatibility() {
         "{c}"
     );
 
+    // A state that names no version doesn't load (state.rs): its row says so.
     s.modules.get_mut("dev").unwrap().engine.min = "bad".into();
     t.save_state(&s);
-    assert_eq!(find(&rows(&t, &[]), "platform", "compat")["fix"], "propel update");
+    let state = find(&rows(&t, &[]), "platform", "state").clone();
+    assert_eq!(state["status"], "fail");
+    assert!(
+        state["summary"].as_str().unwrap().contains("is corrupt"),
+        "{state}"
+    );
+    s.modules.get_mut("dev").unwrap().engine.min = "0.2.0".into();
 
     s.engine = None;
     t.save_state(&s);
@@ -202,6 +209,10 @@ fn overrides_are_listed() {
     crate::testkit::write_exe(&dev, "");
     t.env.set("PROPEL_MODULE_DEV", dev.to_str().unwrap());
     t.env.set("PROPEL_MODULE_HOST", "");
+    // Never honored: the engine, a built-in, a name no module can have.
+    t.env.set("PROPEL_MODULE_ENGINE", "/opt/x");
+    t.env.set("PROPEL_MODULE_INSTALL", "/opt/x");
+    t.env.set("PROPEL_MODULE_A.B", "/opt/x");
     t.runner.on(
         |c| c.program.ends_with("opt/propel-dev"),
         |_| Output::ok(r#"{"checks":[]}"#),
@@ -215,6 +226,12 @@ fn overrides_are_listed() {
     assert_eq!(find(&r, "module:dev", "doctor")["summary"], "ready");
     let o = t.run(&["doctor"]);
     assert!(o.out.contains("PROPEL_MODULE_DEV"), "{}", o.out);
+    // The header comes first, as in every propel-dev view; then the checks' progress.
+    assert!(
+        o.out.starts_with("\n  ✈  Propel v0.1.0\n\n  Checking…\n"),
+        "{}",
+        o.out
+    );
 }
 
 #[test]
@@ -255,7 +272,7 @@ fn module_checks_that_go_wrong() {
     module_says(
         &t,
         Output::ok(
-            r#"{"checks":[{"status":"weird"},{"id":"x","status":"info","summary":"`propel-engine` says hi","detail":"d"}]}"#,
+            r#"{"checks":[{"status":"weird"},{"id":"x","status":"info","summary":"`propel-engine` says hi","detail":"run `propel-engine doctor`"}]}"#,
         ),
     );
     let r = rows(&t, &[]);
@@ -265,6 +282,7 @@ fn module_checks_that_go_wrong() {
         (Some("Check"), Some("skip"))
     );
     assert_eq!(find(&r, "module:dev", "x")["summary"], "`Propel runtime` says hi");
+    assert_eq!(find(&r, "module:dev", "x")["detail"], "run `propel doctor`");
     let o = t.run(&["doctor", "-v"]);
     assert!(o.out.contains("Check: "), "{}", o.out);
 
@@ -285,13 +303,18 @@ fn modules_that_cant_be_found() {
     std::fs::remove_dir_all(t.root().modules()).unwrap();
     let m = find(&rows(&t, &[]), "module:dev", "installed").clone();
     assert_eq!(m["status"], "fail");
-    assert_eq!(m["fix"], "reinstall it: `propel install dev`");
+    assert_eq!(m["fix"], "Reinstall it: 'propel install dev'");
 
     let t = healthy();
     let mut s = t.state();
     s.modules.get_mut("dev").unwrap().version = "../x".into();
     t.save_state(&s);
-    assert_eq!(find(&rows(&t, &[]), "module:dev", "installed")["status"], "fail");
+    let r = rows(&t, &[]);
+    assert_eq!(find(&r, "platform", "state")["status"], "fail");
+    assert!(
+        !r.iter().any(|x| x["layer"] == "module:dev"),
+        "a corrupt state runs nothing"
+    );
 
     // Modules without checks aren't run.
     let t = healthy();

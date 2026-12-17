@@ -7,7 +7,7 @@
 //! {name: {"version", "summary"}}}`.
 
 use super::Run;
-use super::install::SYSTEM_ENGINES;
+use super::install;
 use crate::ctx::Os;
 use crate::dispatch::{EngineSource, resolve_engine};
 use crate::engine::Engine;
@@ -36,10 +36,7 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
             Err(e) => engine_error = Some(e.message),
         }
         if ctx.platform.os == Os::Linux
-            && let Some(sys) = SYSTEM_ENGINES
-                .iter()
-                .map(|p| ctx.system_path(p))
-                .find(|p| p.is_file())
+            && let Some(sys) = install::system_engine(ctx)
             && let Ok(v) = Engine::new(ctx, &sys).version()
             && engine.is_object()
         {
@@ -81,7 +78,7 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
             let note = if engine["version"].as_str() == Some(sv) {
                 format!("{sv} (the Linux service runs it)")
             } else {
-                format!("{sv}: the Linux service runs another version; `propel update engine` sets it up")
+                format!("{sv}: the Linux service runs another version; 'propel update engine' sets it up")
             };
             r.ui.info("Service", &note);
         }

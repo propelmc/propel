@@ -11,7 +11,10 @@
 //! - [`Spinner`]: braille frames every 80 ms in cyan with the message dim, on a terminal only;
 //!   elsewhere status updates degrade to plain lines, without cursor control.
 //! - `--quiet` drops the header, spinners and info lines and keeps warnings and errors;
-//!   `--json` prints nothing here (the command prints its one JSON object).
+//!   `--json` prints nothing here (the command prints its one JSON object), but for progress:
+//!   a spinner's message and status lines go plain to stderr ([`Ui::with_progress`]).
+//! - [`Ui::cancelled`] is propel-dev's `  ⚠  Cancelled`; [`confirm_with`] asks as propel-dev's
+//!   `confirm`: `  question (Y/n): `, `(y/N)` when the default is no.
 //!
 //! Output goes to a [`Sink`] (stdout in production, a buffer in tests).
 
@@ -129,15 +132,13 @@ impl Style {
     }
 }
 
-/// `d` as people read it: `350ms`, `2.1s`, `3m 4s`.
+/// `d` as propel-dev's `formatDurationMs` writes it: `350ms`, `2.1s`, `184.0s`.
 pub fn duration(d: Duration) -> String {
     let ms = d.as_millis();
     if ms < 1000 {
         format!("{ms}ms")
-    } else if ms < 60_000 {
-        format!("{:.1}s", d.as_secs_f64())
     } else {
-        format!("{}m {}s", ms / 60_000, ms / 1000 % 60)
+        format!("{:.1}s", d.as_secs_f64())
     }
 }
 
@@ -155,6 +156,8 @@ pub struct Ui {
     pub mode: Mode,
     /// Stdout is a terminal: spinners animate.
     tty: bool,
+    /// Where `--json` progress goes (stderr).
+    progress: Option<Sink>,
     need_sep: bool,
     view_closed: bool,
 }
@@ -166,9 +169,16 @@ impl Ui {
             style,
             mode,
             tty,
+            progress: None,
             need_sep: true,
             view_closed: false,
         }
+    }
+
+    /// Under `--json`, spinners print their message and status lines, uncolored, on `sink`.
+    pub fn with_progress(mut self, sink: Sink) -> Ui {
+        self.progress = Some(sink);
+        self
     }
 
     pub fn human(&self) -> bool {
@@ -236,6 +246,12 @@ impl Ui {
         self.emit_loud(l);
     }
 
+    /// propel-dev's `  ⚠  Cancelled` (kept under `--quiet`).
+    pub fn cancelled(&mut self) {
+        let l = self.style.cancelled();
+        self.emit_loud(l);
+    }
+
     pub fn info(&mut self, label: &str, value: &str) {
         let l = self.style.info(label, value);
         self.emit(l);
@@ -273,7 +289,8 @@ impl Ui {
     }
 
     /// A spinner with `message` until [`Spinner::finish`]: animated on a terminal, a plain
-    /// status line elsewhere, nothing under `--quiet` or `--json`.
+    /// status line elsewhere, nothing under `--quiet`, plain lines on the progress sink (if
+    /// any) under `--json`.
     pub fn spin(&mut self, message: &str) -> Spinner {
         match self.mode {
             Mode::Human if self.tty => {
@@ -284,7 +301,15 @@ impl Ui {
                 self.status(message);
                 Spinner::plain(self.sink.clone(), self.style)
             }
-            _ => Spinner::silent(),
+            Mode::Json => match &self.progress {
+                Some(p) => {
+                    let plain = Style { color: false };
+                    write(p, &format!("{}\n", plain.status(message)));
+                    Spinner::plain(p.clone(), plain)
+                }
+                None => Spinner::silent(),
+            },
+            Mode::Quiet => Spinner::silent(),
         }
     }
 }
@@ -407,7 +432,7 @@ impl Spinner {
 /// Asks yes-or-no questions.
 pub trait Prompt: Send + Sync {
     /// The answer to `question` (`default` on an empty line); `None` when it can't be asked.
-    fn confirm(&self, question: &str, default: bool, style: Style) -> Option<bool>;
+    fn confirm(&self, question: &str, default: bool) -> Option<bool>;
 }
 
 /// Asks on the terminal: the question on stderr, the answer a line of stdin.
@@ -415,10 +440,10 @@ pub trait Prompt: Send + Sync {
 pub struct TtyPrompt;
 
 impl Prompt for TtyPrompt {
-    fn confirm(&self, question: &str, default: bool, style: Style) -> Option<bool> {
+    fn confirm(&self, question: &str, default: bool) -> Option<bool> {
         let stdin = std::io::stdin();
         let mut input = stdin.lock();
-        confirm_with(&mut input, &mut std::io::stderr(), question, default, style)
+        confirm_with(&mut input, &mut std::io::stderr(), question, default)
     }
 }
 
@@ -428,28 +453,17 @@ pub fn confirm_with(
     output: &mut dyn Write,
     question: &str,
     default: bool,
-    style: Style,
 ) -> Option<bool> {
-    let choices = if default { "[Y/n]" } else { "[y/N]" };
-    loop {
-        let _ = write!(
-            output,
-            "\n  {}  {question} {} ",
-            style.cyan("?"),
-            style.dim(choices)
-        );
-        let _ = output.flush();
-        let mut line = String::new();
-        match input.read_line(&mut line) {
-            Ok(0) | Err(_) => return None,
-            Ok(_) => {}
-        }
-        match line.trim().to_ascii_lowercase().as_str() {
-            "" => return Some(default),
-            "y" | "yes" => return Some(true),
-            "n" | "no" => return Some(false),
-            _ => {}
-        }
+    let choices = if default { "(Y/n)" } else { "(y/N)" };
+    let _ = write!(output, "\n  {question} {choices}: ");
+    let _ = output.flush();
+    let mut line = String::new();
+    match input.read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(match line.trim().to_ascii_lowercase().as_str() {
+            "" => default,
+            a => a == "y" || a == "yes",
+        }),
     }
 }
 
@@ -527,7 +541,7 @@ mod tests {
     fn durations() {
         assert_eq!(duration(Duration::from_millis(350)), "350ms");
         assert_eq!(duration(Duration::from_millis(2100)), "2.1s");
-        assert_eq!(duration(Duration::from_secs(184)), "3m 4s");
+        assert_eq!(duration(Duration::from_secs(184)), "184.0s");
     }
 
     #[test]
@@ -545,11 +559,12 @@ mod tests {
         ui.warning("careful");
         ui.detail("why");
         ui.error("broke");
+        ui.cancelled();
         ui.end_view();
         ui.end_view();
         assert_eq!(
             text(&b),
-            "\n  ✈  Propel v0.1.0\n\n  ✓  one\n  ➜  k  v\n\n  hint\n\n\n  Sub\n\n  ⚠  careful\n  why\n  ✗  broke\n\n"
+            "\n  ✈  Propel v0.1.0\n\n  ✓  one\n  ➜  k  v\n\n  hint\n\n\n  Sub\n\n  ⚠  careful\n  why\n  ✗  broke\n  ⚠  Cancelled\n\n"
         );
     }
 
@@ -582,6 +597,16 @@ mod tests {
         sp.finish();
         ui.end_view();
         assert_eq!(text(&b), "");
+        // With a progress sink, spinners print there, uncolored.
+        let (b, s) = buf();
+        let (pb, ps) = buf();
+        let mut ui = Ui::new(s, C, Mode::Json, true).with_progress(ps);
+        let sp = ui.spin("Setting up");
+        sp.substatus("step");
+        sp.finish();
+        ui.warning("w");
+        assert_eq!(text(&b), "");
+        assert_eq!(text(&pb), "  Setting up\n  step\n");
     }
 
     #[test]
@@ -633,16 +658,16 @@ mod tests {
     fn confirm_reads_answers() {
         let ask = |input: &str, default| {
             let mut out = Vec::new();
-            let r = confirm_with(&mut input.as_bytes(), &mut out, "Go?", default, P);
+            let r = confirm_with(&mut input.as_bytes(), &mut out, "Go?", default);
             (r, String::from_utf8(out).unwrap())
         };
-        assert_eq!(ask("\n", true).0, Some(true));
-        assert_eq!(ask("\n", false).0, Some(false));
+        assert_eq!(ask("\n", true), (Some(true), "\n  Go? (Y/n): ".to_owned()));
+        assert_eq!(ask("\n", false), (Some(false), "\n  Go? (y/N): ".to_owned()));
         assert_eq!(ask("y\n", false).0, Some(true));
+        assert_eq!(ask("YES\n", false).0, Some(true));
         assert_eq!(ask("NO\n", true).0, Some(false));
-        let (r, out) = ask("maybe\nyes\n", false);
-        assert_eq!(r, Some(true));
-        assert_eq!(out.matches("Go? [y/N]").count(), 2);
+        // As propel-dev: any other answer is no.
+        assert_eq!(ask("maybe\n", true).0, Some(false));
         assert_eq!(ask("", true).0, None);
     }
 

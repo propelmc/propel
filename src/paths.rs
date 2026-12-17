@@ -11,7 +11,10 @@
 //!
 //! Every name and version joined into a path is validated first: a module name is
 //! `[a-z0-9_-]+` ([`valid_module_name`]), a version is semver (no separators), and an entry
-//! point is a plain relative path ([`validate_entry`]).
+//! point is a plain relative path ([`validate_entry`]) of portable components
+//! ([`component_problem`]: no Windows device name such as `NUL` or `com1.txt`, no trailing `.`
+//! or space, which Windows strips, so two names would be one file there). `installed.json` is
+//! held to the same rules when it is read (`state.rs`).
 
 use crate::ctx::{Env, Os, Platform};
 use crate::error::{Error, Result};
@@ -42,7 +45,7 @@ impl Root {
             .filter(|p| p.is_absolute())
             .ok_or_else(|| {
                 Error::unsupported(format!("can't tell where to install Propel: {var} is not set"))
-                    .with_hint("set PROPEL_HOME to an absolute directory")
+                    .with_hint("Set PROPEL_HOME to an absolute directory")
             })?;
         Ok(Root(tail.iter().fold(base, |p, t| p.join(t))))
     }
@@ -105,8 +108,29 @@ pub fn validate_version(v: &str) -> Result<semver::Version> {
     semver::Version::parse(v).map_err(|e| Error::invalid(format!("{v:?} is not a version: {e}")))
 }
 
+/// Windows' reserved device names: a file called one of these (with any extension) is the
+/// device, not a file.
+const DEVICES: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Why the path component `c` (not `.`, `..` or empty: callers decide those) can't be a file
+/// name on every platform; `None` when it can.
+pub fn component_problem(c: &str) -> Option<&'static str> {
+    if c.ends_with('.') || c.ends_with(' ') {
+        return Some("ends with a dot or a space");
+    }
+    let stem = c.split('.').next().unwrap_or(c).trim_end();
+    if DEVICES.iter().any(|d| stem.eq_ignore_ascii_case(d)) {
+        return Some("is a Windows device name");
+    }
+    None
+}
+
 /// A module's entry point: a relative path of plain components, `/`-separated (no leading
-/// `/`, no `\`, no drive prefix, no `.`/`..`, no empty component).
+/// `/`, no `\`, no drive prefix, no `.`/`..`, no empty component, nothing
+/// [`component_problem`] refuses).
 pub fn validate_entry(entry: &str) -> Result<()> {
     let bad = |why: &str| Err(Error::invalid(format!("entry {entry:?} {why}")));
     if entry.is_empty() {
@@ -125,7 +149,11 @@ pub fn validate_entry(entry: &str) -> Result<()> {
         match part {
             "" => return bad("has an empty component"),
             "." | ".." => return bad("leaves its directory"),
-            _ => {}
+            c => {
+                if let Some(why) = component_problem(c) {
+                    return bad(&format!("has a component that {why}"));
+                }
+            }
         }
     }
     Ok(())
@@ -215,7 +243,15 @@ mod tests {
 
     #[test]
     fn entries() {
-        for ok in ["bin/propel-dev", "propel-dev", "bin/propel-dev.cmd", "a/b/c..d"] {
+        for ok in [
+            "bin/propel-dev",
+            "propel-dev",
+            "bin/propel-dev.cmd",
+            "a/b/c..d",
+            "bin/console",
+            "lib/nul-terminated",
+            "com10",
+        ] {
             validate_entry(ok).unwrap();
         }
         for (bad, why) in [
@@ -229,6 +265,11 @@ mod tests {
             ("../x", "leaves"),
             ("bin/../../x", "leaves"),
             ("./x", "leaves"),
+            ("bin/NUL", "device name"),
+            ("bin/com1.cmd", "device name"),
+            ("Aux/x", "device name"),
+            ("bin/x.", "dot or a space"),
+            ("bin /x", "dot or a space"),
         ] {
             let e = validate_entry(bad).unwrap_err();
             assert!(e.message.contains(why), "{bad}: {}", e.message);

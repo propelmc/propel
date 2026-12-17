@@ -2,50 +2,67 @@
 //!
 //! Removing a module deletes `<root>/modules/<name>/` and its `installed.json` entry; projects
 //! (`propel.toml`, `.propel/`) are never touched. When no module remains (or with `--all`),
-//! `propel` asks (unless `--yes`) whether to remove the runtime and its cached snapshots too:
-//! then `<engine> uninstall --purge [--force] --json` runs (on Linux through `sudo` unless root,
-//! with the root-owned system copy of the engine when there is one) and `<root>/engine/` goes.
-//! `--all` also removes `<root>/bin/` and `installed.json` (on Windows the running
-//! `propel.exe` can't be deleted: it is left, and said so).
+//! `propel` asks (unless `--yes`; the answer defaults to no) whether to remove the runtime and
+//! its cached snapshots too.
+//!
+//! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
+//! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
+//! from `PROPEL_ENGINE` or `PATH` is someone else's and stays. On Linux, a non-root user's `sudo`
+//! checks the password on the terminal (`sudo -v`) before anything is removed; then `<engine>
+//! uninstall --purge [--force] --json` runs (through `sudo` unless root, with the root-owned
+//! system copy of the engine when there is one). The state forgets the runtime before
+//! `<root>/engine/` goes, so a directory that can't be removed (said so, in `kept`) never leaves
+//! a state claiming a runtime that no longer runs.
+//!
+//! `--all` then removes what `propel` put in `<root>` and nothing else: `installed.json`,
+//! `staging/`, `bin/propel` and `bin/ppl` (with Windows' `.old` copies) and the `.lock`; the
+//! `bin/`, `modules/` and `engine/` directories and `<root>` itself only when that leaves them
+//! empty (a `PROPEL_HOME` shared with other tools keeps their files). On Windows the running
+//! `propel.exe` can't be deleted: it is left, and said so.
 //!
 //! Without a terminal and without `--yes`, a last module's runtime stays (and the output says
-//! how to remove it); `--all` refuses before removing anything.
+//! how to remove it); `--all` refuses before removing anything. Declining `--all`'s question is
+//! `cancelled`.
 
 use super::Run;
-use super::install::{SYSTEM_ENGINES, Txn};
+use super::install::{self, Txn};
 use crate::cli::UninstallArgs;
 use crate::ctx::Os;
-use crate::dispatch::{EngineSource, resolve_engine};
+use crate::dispatch::resolve_engine;
 use crate::engine::Engine;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, code};
 use crate::fsx;
 use crate::manifest;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-/// Removes the runtime: the engine's own uninstall, then `<root>/engine/`.
-fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool) -> Result<Option<Value>> {
+/// Removes the runtime `propel` installed: the engine's own uninstall, the state's `engine`,
+/// then `<root>/engine/` (a failure there goes in `kept`).
+fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String>) -> Result<Option<Value>> {
     let ctx = r.ctx;
-    let Some(bin) = resolve_engine(ctx, Some(&txn.state)) else {
-        r.ui.status("No Propel runtime to remove");
+    let Some(active) = txn.state.engine.as_ref().map(|e| e.active.clone()) else {
+        match resolve_engine(ctx, None) {
+            Some(b) => r.ui.status(&format!(
+                "The Propel runtime at {} wasn't installed by propel; it stays",
+                b.path.display()
+            )),
+            None => r.ui.status("No Propel runtime to remove"),
+        }
         return Ok(None);
     };
     let linux = ctx.platform.os == Os::Linux;
     let sudo = linux && !ctx.is_root();
+    let managed = ctx.root.engine_exe(&active, &ctx.platform);
     // Root runs a root-owned binary when there is one (never one a user could replace).
-    let system: Option<PathBuf> = SYSTEM_ENGINES
-        .iter()
-        .map(|p| ctx.system_path(p))
-        .find(|p| p.is_file());
-    let exe = match (sudo || ctx.is_root(), system, bin.source) {
-        (true, Some(s), EngineSource::Managed | EngineSource::Path) => s,
-        _ => bin.path.clone(),
-    };
-    let report = if bin.source == EngineSource::Managed && !exe.is_file() {
-        // The managed engine is already gone: nothing can uninstall what it set up.
-        r.ui.warning("The Propel runtime's files are missing; removing what is left of it");
-        Value::Null
+    let exe: PathBuf = if linux {
+        install::system_engine(ctx).unwrap_or(managed)
     } else {
+        managed
+    };
+    let report = if exe.is_file() {
+        if sudo {
+            install::sudo_validate(ctx, "Removing Propel's Linux service needs root permission")?;
+        }
         let sp = r.ui.spin("Removing the Propel runtime and its cached snapshots…");
         let res = Engine::new(ctx, &exe)
             .sudo(sudo)
@@ -54,23 +71,74 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool) -> Result<Option<Valu
             .uninstall(force, &mut |l| sp.substatus(l));
         sp.finish();
         res.map_err(|e| match e.code.as_str() {
-            crate::error::code::IN_USE => Error::new(&e.code, "Propel servers are still running")
-                .with_hint("stop them first, or run this again with --force to stop them")
+            code::IN_USE => Error::new(&e.code, "Propel servers are still running")
+                .with_hint("Stop them first, or run this again with --force to stop them")
                 .with_details(*e.details),
-            crate::error::code::DAEMON_UNREACHABLE => Error::new(
+            code::DAEMON_UNREACHABLE => Error::new(
                 &e.code,
                 "The Propel runtime doesn't answer, so it can't tell whether servers are running",
             )
-            .with_hint("run this again with --force to remove it anyway")
+            .with_hint("Run this again with --force to remove it anyway")
             .with_details(*e.details),
             _ => e,
         })?
+    } else {
+        // The managed engine is already gone: nothing can uninstall what it set up.
+        r.ui.warning("The Propel runtime's files are missing; removing what is left of it");
+        Value::Null
     };
     txn.state.engine = None;
-    fsx::remove_all(&ctx.root.engines())?;
     txn.save(ctx)?;
+    if let Err(e) = fsx::remove_all(&ctx.root.engines()) {
+        r.ui.warning(&format!("Couldn't remove the runtime's files: {}", e.message));
+        kept.push(e.message);
+    }
     r.ui.success("Removed the Propel runtime and its cached snapshots", None);
     Ok(Some(report))
+}
+
+/// `--all`'s last step: what `propel` put in `<root>`, and directories only when empty.
+fn remove_propel(r: &mut Run, kept: &mut Vec<String>) {
+    let ctx = r.ctx;
+    let root = &ctx.root;
+    for p in [root.installed_json(), root.staging()] {
+        if let Err(e) = fsx::remove_all(&p) {
+            kept.push(e.message);
+        }
+    }
+    let bin = root.bin();
+    let mut in_use = Vec::new();
+    for n in ["propel", "ppl"] {
+        let exe = bin.join(ctx.platform.exe(n));
+        let old = PathBuf::from(format!("{}.old", exe.display()));
+        for f in [exe, old] {
+            match std::fs::remove_file(&f) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    kept.push(Error::io(f.display(), &e).message);
+                    in_use.push(f);
+                }
+                _ => {}
+            }
+        }
+    }
+    // Only empty: a shared PROPEL_HOME keeps other tools' files.
+    for d in [bin, root.modules(), root.engines()] {
+        let _ = std::fs::remove_dir(d);
+    }
+    if in_use.is_empty() {
+        r.ui.success("Removed propel", None);
+        r.ui.status(&format!(
+            "{} may still be on your PATH in your shell profile",
+            root.bin().display()
+        ));
+    } else {
+        for f in &in_use {
+            r.ui.warning(&format!(
+                "{} is in use; delete it once this command ends",
+                f.display()
+            ));
+        }
+    }
 }
 
 pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
@@ -83,12 +151,13 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         if !txn.state.modules.contains_key(&name) {
             return Err(
                 Error::not_found(format!("{} isn't installed", manifest::title(&name)))
-                    .with_hint("see what is: `propel version`"),
+                    .with_hint("Run 'propel version' to see what is"),
             );
         }
         vec![name]
     };
     let last = a.all || targets.len() == txn.state.modules.len();
+    r.ui.header(&ctx.version);
     // Asked before anything is removed.
     let remove_runtime_too = if !last {
         false
@@ -102,62 +171,43 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         };
         match ctx
             .interactive
-            .then(|| ctx.prompt.confirm(question, !a.all, r.ui.style))
+            .then(|| ctx.prompt.confirm(question, false))
             .flatten()
         {
             Some(answer) => answer,
             None if a.all => {
                 return Err(Error::invalid(
-                    "`propel uninstall --all` needs confirmation, and can't ask here",
+                    "'propel uninstall --all' needs confirmation, and can't ask here",
                 )
-                .with_hint("run it again with --yes"));
+                .with_hint("Run it again with --yes"));
             }
             None => false,
         }
     };
     if a.all && !remove_runtime_too {
-        return Err(Error::invalid("Cancelled: nothing was removed"));
+        return Err(Error::cancelled("Nothing was removed"));
     }
-    r.ui.header(&ctx.version);
+    let mut kept = Vec::new();
+    // The runtime first: when it refuses, every module is still there.
+    let runtime = if remove_runtime_too {
+        remove_runtime(r, &mut txn, a.force, &mut kept)?
+    } else {
+        None
+    };
     for n in &targets {
         fsx::remove_all(&ctx.root.module_dir(n))?;
         txn.state.modules.remove(n);
         txn.save(ctx)?;
         r.ui.success(&format!("Removed {}", manifest::title(n)), None);
     }
-    let runtime = if remove_runtime_too {
-        remove_runtime(r, &mut txn, a.force)?
-    } else {
-        if last && txn.state.engine.is_some() {
-            r.ui.status("The Propel runtime stays; remove it with 'propel uninstall --all'");
-        }
-        None
-    };
-    let mut kept = Vec::new();
+    if last && !remove_runtime_too && txn.state.engine.is_some() {
+        r.ui.status("The Propel runtime stays; remove it with 'propel uninstall --all'");
+    }
     if a.all {
-        let bin = ctx.root.bin();
-        for p in [
-            ctx.root.installed_json(),
-            ctx.root.modules(),
-            ctx.root.staging(),
-            bin.clone(),
-        ] {
-            if let Err(e) = fsx::remove_all(&p) {
-                kept.push(e.message);
-            }
-        }
-        if bin.exists() {
-            r.ui.warning(&format!(
-                "{} is in use; delete it once this command ends",
-                bin.display()
-            ));
-        } else {
-            r.ui.success("Removed propel", None);
-            r.ui.status(&format!(
-                "{} may still be on your PATH in your shell profile",
-                bin.display()
-            ));
-        }
+        remove_propel(r, &mut kept);
+        drop(txn);
+        let _ = std::fs::remove_file(ctx.root.lock_file());
+        let _ = std::fs::remove_dir(ctx.root.path());
     }
     if r.global.json {
         r.json(&json!({
