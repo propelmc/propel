@@ -1,0 +1,299 @@
+//! The command line: clap's tree ([`Cli`]), the dynamic `--help` ([`command`]) and the bare
+//! `propel` overview ([`overview`]), styled as propel-dev's (spec §3.4, §3.5).
+//!
+//! `--help` lists two sections: **Commands**, one line per installed module (its `summary`
+//! from `installed.json`, or a one-line install hint when there is none), and **Platform**, the
+//! built-in commands. Any other first word is a module's (`external_subcommand`): everything
+//! after it is passed to the module verbatim (dispatch.rs).
+
+use crate::ctx::Ctx;
+use crate::state::Installed;
+use crate::ui::{Style, Ui, clap_styles};
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use std::ffi::OsString;
+
+pub const ABOUT: &str = "Propel: disposable Minecraft servers, one command for every module";
+pub const NO_MODULES: &str = "No modules installed yet. Run 'propel install dev' to get started.";
+
+/// The built-in commands with their one-line descriptions, in the order they are listed.
+pub const PLATFORM: [(&str, &str); 6] = [
+    ("install", "Install a Propel module"),
+    ("update", "Update Propel, its modules and its runtime"),
+    ("uninstall", "Remove a Propel module"),
+    ("config", "Show or change Propel's resource limits"),
+    ("doctor", "Check that Propel is ready to run"),
+    ("version", "Show the versions of Propel and its modules"),
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct Global {
+    /// Print one JSON object on stdout (an error as JSON on stderr)
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Print only warnings and errors
+    #[arg(long, short, global = true)]
+    pub quiet: bool,
+    /// Show more detail (repeat for more)
+    #[arg(long, short, action = clap::ArgAction::Count, global = true)]
+    pub verbose: u8,
+    /// The Propel server to use (passed on to modules as PROPEL_HOST)
+    #[arg(long, global = true, value_name = "URL")]
+    pub host: Option<String>,
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "propel", bin_name = "propel", about = ABOUT, allow_external_subcommands = true)]
+pub struct Cli {
+    #[command(flatten)]
+    pub global: Global,
+    #[command(subcommand)]
+    pub cmd: Option<Cmd>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Cmd {
+    #[command(about = PLATFORM[0].1)]
+    Install(InstallArgs),
+    #[command(about = PLATFORM[1].1)]
+    Update(UpdateArgs),
+    #[command(about = PLATFORM[2].1)]
+    Uninstall(UninstallArgs),
+    #[command(about = PLATFORM[3].1)]
+    Config(ConfigArgs),
+    #[command(about = PLATFORM[4].1)]
+    Doctor,
+    #[command(about = PLATFORM[5].1)]
+    Version,
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct InstallArgs {
+    /// The modules to install (`dev`), optionally at a version (`dev@0.1.0`)
+    #[arg(required = true, value_name = "MODULE[@VERSION]")]
+    pub modules: Vec<String>,
+    /// Answer yes to every question (Linux: set up the runtime with sudo without asking)
+    #[arg(long, short)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct UpdateArgs {
+    /// What to update: a module, `cli` (propel itself) or `engine` (the runtime); everything
+    /// when omitted
+    #[arg(value_name = "TARGET")]
+    pub target: Option<String>,
+    /// Only show what would be updated
+    #[arg(long)]
+    pub check: bool,
+    /// Answer yes to every question
+    #[arg(long, short)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct UninstallArgs {
+    /// The module to remove
+    #[arg(value_name = "MODULE", required_unless_present = "all")]
+    pub module: Option<String>,
+    /// Remove every module, the runtime, its cached snapshots, and propel itself
+    #[arg(long)]
+    pub all: bool,
+    /// Remove the runtime even while Propel servers are running (they are stopped)
+    #[arg(long)]
+    pub force: bool,
+    /// Answer yes to every question
+    #[arg(long, short)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ConfigArgs {
+    /// Memory for Propel's servers, in GiB (macOS)
+    #[arg(long, value_name = "GiB")]
+    pub memory: Option<u32>,
+    /// CPUs for Propel's servers (macOS)
+    #[arg(long, value_name = "N")]
+    pub cpus: Option<u32>,
+    /// Disk for Propel's snapshots and servers, in GiB (macOS)
+    #[arg(long, value_name = "GiB")]
+    pub disk: Option<u32>,
+    /// How long Propel stays awake unused before it sleeps (`30m`, `2h`, `off`)
+    #[arg(long, value_name = "DUR|off")]
+    pub idle_timeout: Option<String>,
+}
+
+/// The installed modules, with their summaries, sorted.
+fn modules(state: Option<&Installed>) -> Vec<(String, String)> {
+    state
+        .map(|s| {
+            s.modules
+                .iter()
+                .map(|(n, m)| (n.clone(), m.summary.replace(['{', '}'], "")))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `--help` template: Commands (installed modules), Platform (built-ins), Options.
+fn template(style: Style, state: Option<&Installed>) -> String {
+    let mods = modules(state);
+    let width = mods
+        .iter()
+        .map(|(n, _)| n.len())
+        .chain(PLATFORM.iter().map(|(n, _)| n.len()))
+        .max()
+        .unwrap_or(0);
+    let row = |name: &str, about: &str| {
+        let pad = " ".repeat(width - name.len());
+        format!("  {}{pad}  {about}\n", style.bright_white(name))
+    };
+    let mut s = String::from("{about-with-newline}\n{usage-heading} {usage}\n\n");
+    s.push_str(&format!("{}\n", style.title("Commands:")));
+    if mods.is_empty() {
+        s.push_str(&format!("  {}\n", style.dim(NO_MODULES)));
+    }
+    for (n, about) in &mods {
+        s.push_str(&row(n, about));
+    }
+    s.push_str(&format!("\n{}\n", style.title("Platform:")));
+    for (n, about) in PLATFORM {
+        s.push_str(&row(n, about));
+    }
+    s.push_str(&format!(
+        "\n{}\n{{options}}{{after-help}}",
+        style.title("Options:")
+    ));
+    s
+}
+
+/// The clap command for this machine: its version, colors and dynamic help.
+pub fn command(ctx: &Ctx, state: Option<&Installed>) -> clap::Command {
+    let color = if ctx.color {
+        clap::ColorChoice::Always
+    } else {
+        clap::ColorChoice::Never
+    };
+    Cli::command()
+        .version(ctx.version.clone())
+        .styles(clap_styles())
+        .color(color)
+        .help_template(template(Style { color: ctx.color }, state))
+}
+
+/// Bare `propel`: propel-dev's overview layout.
+pub fn overview(ui: &mut Ui, version: &str, state: Option<&Installed>) {
+    ui.header(version);
+    let mods = modules(state);
+    if mods.is_empty() {
+        ui.status(NO_MODULES);
+    }
+    for (n, about) in &mods {
+        ui.info(n, about);
+    }
+    ui.end_block();
+    for (n, about) in PLATFORM {
+        ui.info(n, about);
+    }
+    ui.blank();
+    ui.status("Run 'propel --help' for the options");
+    ui.end_view();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::TestEnv;
+
+    #[test]
+    fn the_tree_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn help_without_modules() {
+        let t = TestEnv::new();
+        let o = t.run(&["--help"]);
+        assert_eq!(o.code, 0, "{o:?}");
+        let expect_start = format!(
+            "{ABOUT}\n\nUsage: propel [OPTIONS] [COMMAND]\n\nCommands:\n  {NO_MODULES}\n\nPlatform:\n  install    Install a Propel module\n"
+        );
+        assert!(o.out.starts_with(&expect_start), "{}", o.out);
+        assert!(
+            o.out
+                .contains("  version    Show the versions of Propel and its modules\n")
+        );
+        assert!(o.out.contains("Options:\n      --json"));
+        assert!(!o.out.contains("engine"));
+        // `help` is the same.
+        assert_eq!(t.run(&["help"]).out, o.out);
+    }
+
+    #[test]
+    fn help_lists_installed_modules() {
+        let t = TestEnv::new();
+        let mut s = Installed::default();
+        s.modules.insert(
+            "dev".into(),
+            crate::testkit::module_state("0.1.0", "Live development for Minecraft plugins {x}"),
+        );
+        s.modules.insert(
+            "a-very-long-name".into(),
+            crate::testkit::module_state("0.1.0", "Long"),
+        );
+        t.save_state(&s);
+        let o = t.run(&["-h"]);
+        assert!(o.out.contains("Commands:\n  a-very-long-name  Long\n  dev               Live development for Minecraft plugins x\n"), "{}", o.out);
+        assert!(o.out.contains("  install           Install a Propel module\n"));
+        assert!(!o.out.contains(NO_MODULES));
+    }
+
+    #[test]
+    fn colored_help_is_propel_devs() {
+        let t = TestEnv::new();
+        let mut ctx = t.ctx();
+        ctx.color = true;
+        let help = command(&ctx, None).render_help().ansi().to_string();
+        assert!(
+            help.contains("\x1b[1m\x1b[36mCommands:\x1b[0m\x1b[0m"),
+            "{help:?}"
+        );
+        assert!(help.contains("\x1b[97minstall\x1b[0m"), "{help:?}");
+        assert!(help.contains("\x1b[1m\x1b[36mUsage:"), "{help:?}");
+    }
+
+    #[test]
+    fn bare_propel_shows_the_overview() {
+        let t = TestEnv::new();
+        let o = t.run(&[]);
+        assert_eq!(o.code, 0);
+        assert_eq!(
+            o.out,
+            format!(
+                "\n  ✈  Propel v0.1.0\n\n  {NO_MODULES}\n\n  ➜  install  Install a Propel module\n  ➜  update  Update Propel, its modules and its runtime\n  ➜  uninstall  Remove a Propel module\n  ➜  config  Show or change Propel's resource limits\n  ➜  doctor  Check that Propel is ready to run\n  ➜  version  Show the versions of Propel and its modules\n\n  Run 'propel --help' for the options\n\n"
+            )
+        );
+        let mut s = Installed::default();
+        s.modules.insert(
+            "dev".into(),
+            crate::testkit::module_state("0.1.0", "Live development"),
+        );
+        t.save_state(&s);
+        let o = t.run(&[]);
+        assert!(
+            o.out
+                .starts_with("\n  ✈  Propel v0.1.0\n\n  ➜  dev  Live development\n\n  ➜  install"),
+            "{}",
+            o.out
+        );
+        assert_eq!(t.run(&["--quiet"]).out, "");
+    }
+
+    #[test]
+    fn version_flag() {
+        let t = TestEnv::new();
+        let o = t.run(&["--version"]);
+        assert_eq!((o.code, o.out.as_str()), (0, "propel 0.1.0\n"));
+    }
+}

@@ -1,0 +1,468 @@
+//! `propel doctor [--json]` (spec §3.4): one check list over three layers. Exit 0 when nothing
+//! fails (warnings included), 1 when a check fails.
+//!
+//! 1. **Platform:** `installed.json` reads; `<root>/bin` is on `PATH`; the active engine
+//!    satisfies every module's `(api, min)`; `PROPEL_ENGINE` and the `PROPEL_MODULE_*` overrides
+//!    dispatch honors (not `PROPEL_MODULE_ENGINE`, a built-in's or an invalid name's), as info.
+//! 2. **Runtime:** `<engine> doctor --json` (its rows, remedies in `propel` terms) and
+//!    `<engine> connect --no-start --json`, which never wakes a sleeping VM or daemon.
+//! 3. **Modules:** each module installed with `"doctor": true` runs `<entry> --doctor --json`
+//!    (10 s at most, with the handoff environment). Its stdout is `{"checks": [...]}` of rows
+//!    shaped as the engine's: `{id, title, status: pass|warn|fail|skip, summary, fix?, detail?}`.
+//!
+//! Every text a row takes from the engine or a module (summary, fix, detail) is put in `propel`
+//! terms (`engine::translate`).
+//!
+//! `--json` prints `{"schema": "propel.cli-doctor/v1", "ok", "checks": [{layer, id, title,
+//! status, summary, fix?, detail?}]}`; `status` adds `info` to the engine's values.
+
+use super::Run;
+use crate::dispatch::{self, EngineSource, ModuleBin, resolve_engine, resolve_module};
+use crate::engine::{Engine, translate};
+use crate::error::{Result, code};
+use crate::manifest;
+use crate::paths::validate_version;
+use crate::process::Cmd;
+use crate::solver;
+use crate::state::Installed;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pass,
+    Warn,
+    Fail,
+    Info,
+    Skip,
+}
+
+impl Status {
+    fn parse(s: &str) -> Status {
+        match s {
+            "pass" => Status::Pass,
+            "warn" => Status::Warn,
+            "fail" => Status::Fail,
+            "info" => Status::Info,
+            _ => Status::Skip,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Row {
+    pub layer: String,
+    pub id: String,
+    pub title: String,
+    pub status: Status,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+fn row(layer: &str, id: &str, title: &str, status: Status, summary: impl Into<String>) -> Row {
+    Row {
+        layer: layer.to_owned(),
+        id: id.to_owned(),
+        title: title.to_owned(),
+        status,
+        summary: summary.into(),
+        fix: None,
+        detail: None,
+    }
+}
+
+impl Row {
+    fn fix(mut self, f: impl Into<String>) -> Row {
+        self.fix = Some(f.into());
+        self
+    }
+}
+
+/// A row from another layer's `{id, title, status, summary, fix?, detail?}`.
+fn foreign(layer: &str, v: &Value) -> Row {
+    let s = |k: &str| v.get(k).and_then(Value::as_str);
+    Row {
+        layer: layer.to_owned(),
+        id: s("id").unwrap_or("check").to_owned(),
+        title: s("title").or(s("id")).unwrap_or("Check").to_owned(),
+        status: Status::parse(s("status").unwrap_or("")),
+        summary: translate(s("summary").unwrap_or("")),
+        fix: s("fix").map(translate),
+        detail: s("detail").map(translate),
+    }
+}
+
+fn platform(r: &Run, state: &Result<Installed>) -> Vec<Row> {
+    let ctx = r.ctx;
+    let mut rows = Vec::new();
+    let st = match state {
+        Ok(s) => {
+            let n = s.modules.len();
+            rows.push(row(
+                "platform",
+                "state",
+                "Install state",
+                Status::Pass,
+                match n {
+                    0 => "no modules installed".to_owned(),
+                    1 => "1 module installed".to_owned(),
+                    n => format!("{n} modules installed"),
+                },
+            ));
+            Some(s)
+        }
+        Err(e) => {
+            rows.push(
+                row(
+                    "platform",
+                    "state",
+                    "Install state",
+                    Status::Fail,
+                    e.message.clone(),
+                )
+                .fix(e.hint.clone().unwrap_or_default()),
+            );
+            None
+        }
+    };
+    let bin = ctx.root.bin();
+    if bin.is_dir() {
+        let on_path = ctx
+            .env
+            .get("PATH")
+            .is_some_and(|p| std::env::split_paths(p).any(|d| d == bin));
+        rows.push(if on_path {
+            row(
+                "platform",
+                "path",
+                "PATH",
+                Status::Pass,
+                format!("{} is on PATH", bin.display()),
+            )
+        } else {
+            row(
+                "platform",
+                "path",
+                "PATH",
+                Status::Warn,
+                format!("{} is not on PATH", bin.display()),
+            )
+            .fix(format!(
+                "add {} to PATH (the installer does it for new shells)",
+                bin.display()
+            ))
+        });
+    }
+    if let Some(s) = st
+        && !s.modules.is_empty()
+    {
+        rows.push(compat(r, s));
+    }
+    if let Some(p) = ctx.env.non_empty("PROPEL_ENGINE") {
+        rows.push(row(
+            "platform",
+            "override.engine",
+            "PROPEL_ENGINE",
+            Status::Info,
+            format!("the runtime is {}", std::path::Path::new(p).display()),
+        ));
+    }
+    let overrides = dispatch::module_overrides(&ctx.env);
+    for (k, v) in overrides {
+        rows.push(row(
+            "platform",
+            "override.module",
+            &k,
+            Status::Info,
+            format!("runs {v}"),
+        ));
+    }
+    rows
+}
+
+/// The active engine against every module's needs.
+fn compat(r: &Run, s: &Installed) -> Row {
+    let title = "Compatibility";
+    if r.ctx.env.non_empty("PROPEL_ENGINE").is_some() {
+        return row(
+            "platform",
+            "compat",
+            title,
+            Status::Info,
+            "not checked: PROPEL_ENGINE replaces the runtime",
+        );
+    }
+    let Some(e) = &s.engine else {
+        return row(
+            "platform",
+            "compat",
+            title,
+            Status::Fail,
+            "no Propel runtime is installed",
+        )
+        .fix("propel update engine");
+    };
+    let checked = crate::commands::install::needs(s, None, None)
+        .and_then(|n| solver::requirement(&n))
+        .and_then(|req| Ok((req, validate_version(&e.active)?)));
+    let (req, version) = match checked {
+        Ok(x) => x,
+        Err(err) => return row("platform", "compat", title, Status::Fail, err.message).fix("propel update"),
+    };
+    let active = solver::Engine { version, api: e.api };
+    match req.filter(|q| !active.satisfies(Some(q))) {
+        None => row(
+            "platform",
+            "compat",
+            title,
+            Status::Pass,
+            format!("Propel runtime {} serves every module", e.active),
+        ),
+        Some(req) => row(
+            "platform",
+            "compat",
+            title,
+            Status::Fail,
+            format!(
+                "{} needs Propel runtime {} or newer (API {}); {} (API {}) is active",
+                manifest::title(&req.by),
+                req.min,
+                req.api,
+                e.active,
+                e.api
+            ),
+        )
+        .fix("propel update"),
+    }
+}
+
+fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
+    let ctx = r.ctx;
+    let Some(bin) = resolve_engine(ctx, state.as_ref().ok()) else {
+        return vec![row(
+            "runtime",
+            "installed",
+            "Propel runtime",
+            Status::Info,
+            "not installed (it comes with the first module)",
+        )];
+    };
+    if bin.source == EngineSource::Managed && !bin.path.is_file() {
+        return vec![
+            row(
+                "runtime",
+                "installed",
+                "Propel runtime",
+                Status::Fail,
+                format!("{} is missing", bin.path.display()),
+            )
+            .fix("propel update engine"),
+        ];
+    }
+    let e = Engine::new(ctx, &bin.path).host(r.global.host.as_deref());
+    let mut rows = Vec::new();
+    match e.doctor() {
+        Ok(rep) => {
+            for c in rep["checks"].as_array().into_iter().flatten() {
+                rows.push(foreign("runtime", c));
+            }
+        }
+        Err(err) => rows.push(
+            row(
+                "runtime",
+                "doctor",
+                "Runtime checks",
+                Status::Fail,
+                format!("couldn't run: {}", err.message),
+            )
+            .fix(err.hint.unwrap_or_else(|| "propel update engine".to_owned())),
+        ),
+    }
+    rows.push(match e.connect_no_start() {
+        Ok(c) if c.running => row(
+            "runtime",
+            "connect",
+            "Propel runtime",
+            Status::Pass,
+            format!(
+                "{} running ({})",
+                c.engine.version,
+                c.backend.unwrap_or_else(|| "unknown backend".to_owned())
+            ),
+        ),
+        Ok(c) => row(
+            "runtime",
+            "connect",
+            "Propel runtime",
+            Status::Pass,
+            format!("{} asleep: it starts when needed", c.engine.version),
+        ),
+        Err(err) => {
+            let status = match err.code.as_str() {
+                code::VERSION_MISMATCH | "unauthorized" => Status::Warn,
+                _ => Status::Fail,
+            };
+            let fix = err.hint.clone().unwrap_or_else(|| match err.code.as_str() {
+                code::VERSION_MISMATCH => "propel update".to_owned(),
+                _ => "propel update engine".to_owned(),
+            });
+            row("runtime", "connect", "Propel runtime", status, err.message).fix(fix)
+        }
+    });
+    rows
+}
+
+/// Module `name`'s own checks.
+fn module(r: &Run, state: &Result<Installed>, name: &str) -> Vec<Row> {
+    let ctx = r.ctx;
+    let layer = format!("module:{name}");
+    let title = manifest::title(name);
+    let bin = match resolve_module(ctx, state, name) {
+        Ok(Some(ModuleBin::Installed { path, .. } | ModuleBin::Override(path) | ModuleBin::OnPath(path))) => {
+            path
+        }
+        Ok(None) => {
+            return vec![
+                row(&layer, "installed", &title, Status::Fail, "not found")
+                    .fix(format!("propel install {name}")),
+            ];
+        }
+        Err(e) => {
+            return vec![
+                row(&layer, "installed", &title, Status::Fail, e.message)
+                    .fix(e.hint.unwrap_or_else(|| format!("propel install {name}"))),
+            ];
+        }
+    };
+    let engine = resolve_engine(ctx, state.as_ref().ok());
+    let mut cmd = Cmd::new(&bin)
+        .args(["--doctor", "--json"])
+        .timeout(ctx.module_timeout);
+    for (k, v) in dispatch::handoff_env(ctx, r.global, engine.as_ref().map(|e| e.path.as_path())) {
+        cmd = cmd.env(k, v);
+    }
+    let secs = ctx.module_timeout.as_secs();
+    let out = match ctx.runner.run(&cmd, &mut |_| {}) {
+        Ok(o) if o.timed_out => {
+            return vec![row(
+                &layer,
+                "doctor",
+                &title,
+                Status::Fail,
+                format!("its checks didn't finish within {secs}s"),
+            )];
+        }
+        Ok(o) => o,
+        Err(e) => {
+            return vec![
+                row(
+                    &layer,
+                    "doctor",
+                    &title,
+                    Status::Fail,
+                    format!("can't run {}: {e}", bin.display()),
+                )
+                .fix(format!("propel install {name}")),
+            ];
+        }
+    };
+    let checks = serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|v| v.get("checks").and_then(Value::as_array).cloned());
+    match checks {
+        Some(cs) if !cs.is_empty() => cs.iter().map(|c| foreign(&layer, c)).collect(),
+        Some(_) if out.success() => vec![row(&layer, "doctor", &title, Status::Pass, "ready")],
+        _ => vec![
+            row(
+                &layer,
+                "doctor",
+                &title,
+                Status::Warn,
+                match out.code {
+                    Some(c) => format!("its checks gave no report (exit {c})"),
+                    None => "its checks gave no report".to_owned(),
+                },
+            )
+            .fix(format!("propel update {name}")),
+        ],
+    }
+}
+
+fn render(r: &mut Run, heading: &str, rows: &[Row]) {
+    if rows.is_empty() {
+        return;
+    }
+    r.ui.subtitle(heading);
+    let style = r.ui.style;
+    for x in rows {
+        let line = if x.summary.is_empty() {
+            x.title.clone()
+        } else {
+            format!("{}  {}", x.title, style.dim(&x.summary))
+        };
+        match x.status {
+            Status::Pass => r.ui.success(&line, None),
+            Status::Warn => r.ui.warning(&line),
+            Status::Fail => r.ui.error(&line),
+            Status::Info => r.ui.info(&x.title, &x.summary),
+            Status::Skip => r.ui.status(&format!("{}: {}", x.title, x.summary)),
+        }
+        if matches!(x.status, Status::Warn | Status::Fail)
+            && let Some(f) = &x.fix
+            && !f.is_empty()
+        {
+            r.ui.detail(f);
+        }
+        if r.global.verbose > 0
+            && let Some(d) = &x.detail
+        {
+            r.ui.detail(d);
+        }
+    }
+}
+
+pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
+    r.ui.header(&r.ctx.version);
+    let sp = r.ui.spin("Checking…");
+    let plat = platform(r, state);
+    let rt = runtime(r, state);
+    let mut mods: Vec<(String, Vec<Row>)> = Vec::new();
+    if let Ok(s) = state {
+        for (n, m) in &s.modules {
+            if m.doctor {
+                mods.push((n.clone(), module(r, state, n)));
+            }
+        }
+    }
+    sp.finish();
+    let all: Vec<&Row> = plat
+        .iter()
+        .chain(&rt)
+        .chain(mods.iter().flat_map(|(_, m)| m))
+        .collect();
+    let failed = all.iter().filter(|x| x.status == Status::Fail).count();
+    if r.global.json {
+        r.json(&json!({ "schema": "propel.cli-doctor/v1", "ok": failed == 0, "checks": all }));
+    } else {
+        render(r, "Platform", &plat);
+        render(r, "Runtime", &rt);
+        for (n, rows) in &mods {
+            render(r, &manifest::title(n), rows);
+        }
+        r.ui.end_block();
+        match failed {
+            0 => r.ui.success("Propel is ready", None),
+            1 => r.ui.error("1 check failed"),
+            n => r.ui.error(&format!("{n} checks failed")),
+        }
+        r.ui.end_view();
+    }
+    Ok(if failed == 0 { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests;

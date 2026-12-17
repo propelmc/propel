@@ -1,0 +1,265 @@
+//! The built `propel` binary, end to end: the real machine context (`PROPEL_FAKE_*` hooks of a
+//! debug build), real processes, `exec` into modules and the exit codes a shell sees.
+
+mod common;
+
+#[cfg(unix)]
+use common::publish_script_engine;
+use common::{propel, run};
+use propel::testkit::TestEnv;
+#[cfg(unix)]
+use propel::testkit::write_exe;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::process::Command;
+
+#[test]
+fn overview_help_and_version() {
+    let t = TestEnv::new();
+    let (code, out, _) = run(&mut propel(&t), &[]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("No modules installed yet. Run 'propel install dev' to get started."),
+        "{out}"
+    );
+    assert!(out.contains("install"), "{out}");
+    let (code, out, _) = run(&mut propel(&t), &["--version"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("propel "), "{out}");
+    let (code, _, err) = run(&mut propel(&t), &["install"]);
+    assert_eq!(code, 2, "{err}");
+    let (code, _, err) = run(&mut propel(&t), &["--json", "devv"]);
+    assert_eq!(code, 2);
+    let v: serde_json::Value = serde_json::from_str(err.trim()).unwrap();
+    assert_eq!(v["error"]["code"], "invalid_argument");
+}
+
+#[test]
+fn bad_hooks_are_reported() {
+    let t = TestEnv::new();
+    let (code, _, err) = run(propel(&t).env("PROPEL_FAKE_OS", "plan9"), &["version", "--json"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("PROPEL_FAKE_OS=plan9"), "{err}");
+}
+
+/// A shell script, or on Windows a batch file, named `name` in the `PATH` directory.
+#[cfg(unix)]
+fn path_script(t: &TestEnv, name: &str, body: &str) -> PathBuf {
+    let p = t.path_dir().join(name);
+    write_exe(&p, &format!("#!/bin/sh\n{body}\n"));
+    p
+}
+
+#[cfg(unix)]
+#[test]
+fn engine_is_never_dispatched() {
+    let t = TestEnv::new();
+    let marker = t.dir.path().join("ran");
+    let body = format!("touch {}", marker.display());
+    path_script(&t, "propel-engine", &body);
+    write_exe(
+        &t.root().path().join("engine/propel-engine"),
+        &format!("#!/bin/sh\n{body}\n"),
+    );
+    write_exe(
+        &t.root().engine_exe("0.2.0", &t.platform),
+        &format!("#!/bin/sh\n{body}\n"),
+    );
+    for args in [
+        &["engine"][..],
+        &["engine", "setup"],
+        &["engine", "--help"],
+        &["help", "engine"],
+    ] {
+        let (code, out, err) = run(propel(&t).env("PROPEL_MODULE_ENGINE", &marker), args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+        assert!(
+            err.contains("unrecognized subcommand 'engine'"),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains("propel-engine"), "{err}");
+        assert!(!marker.exists(), "{args:?} ran the engine");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn modules_get_the_handoff_and_their_exit_code() {
+    let t = TestEnv::new();
+    path_script(
+        &t,
+        "propel-host",
+        "echo \"args: $*\"; env | grep '^PROPEL_' | grep -v FAKE | sort; exit 7",
+    );
+    let engine = path_script(&t, "propel-engine", "exit 0");
+    let (code, out, err) = run(&mut propel(&t), &["host", "-v", "--json", "a b"]);
+    assert_eq!(code, 7, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "args: -v --json a b");
+    let vars: Vec<&str> = lines[1..].iter().map(|l| l.split('=').next().unwrap()).collect();
+    assert_eq!(
+        vars,
+        ["PROPEL_BIN", "PROPEL_ENGINE", "PROPEL_HOME"],
+        "flags after the module's name are its own: {out}"
+    );
+    assert!(
+        out.contains(&format!("PROPEL_ENGINE={}", engine.display())),
+        "{out}"
+    );
+    // Global flags before it are handed off; inherited values are never passed through.
+    let (_, out, _) = run(
+        propel(&t).env("PROPEL_JSON", "1").env("PROPEL_HOST", "stale"),
+        &["--host", "http://h:1", "-q", "-vv", "host"],
+    );
+    let vars: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(vars.len(), 6, "{out}");
+    for v in ["PROPEL_HOST=http://h:1", "PROPEL_QUIET=1", "PROPEL_VERBOSE=2"] {
+        assert!(vars.contains(&v), "{v}: {out}");
+    }
+    assert!(!out.contains("PROPEL_JSON"), "{out}");
+
+    // `help <module>` is its own --help; a module that can't start is an error, not a crash.
+    let (_, out, _) = run(&mut propel(&t), &["help", "host"]);
+    assert!(out.starts_with("args: --help"), "{out}");
+    std::fs::write(t.path_dir().join("propel-host"), "").unwrap();
+    let mut p = std::fs::metadata(t.path_dir().join("propel-host"))
+        .unwrap()
+        .permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut p, 0o644);
+    std::fs::set_permissions(t.path_dir().join("propel-host"), p).unwrap();
+    // Not runnable, so not found: Propel Host has no release to install yet.
+    let (code, _, err) = run(&mut propel(&t), &["host"]);
+    assert_eq!(code, 5, "{err}");
+    assert!(err.contains("Propel Host isn't available yet"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn installs_and_runs_a_module() {
+    let t = TestEnv::new();
+    publish_script_engine(&t, "0.2.0");
+    t.publish_module("dev", "0.1.0", 1, "0.2.0", true);
+    let mac = |c: &mut Command| {
+        c.env("PROPEL_FAKE_OS", "macos")
+            .env("PROPEL_FAKE_ARCH", "aarch64");
+    };
+    let mut c = propel(&t);
+    mac(&mut c);
+    let (code, out, err) = run(&mut c, &["install", "dev"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Propel Dev 0.1.0 installed"), "{out}");
+    assert!(
+        out.contains("  Downloading assets\n"),
+        "the engine's progress is shown: {out}"
+    );
+
+    let mut c = propel(&t);
+    mac(&mut c);
+    let (code, out, _) = run(&mut c, &["dev", "x", "--flag"]);
+    assert_eq!(code, 0);
+    assert_eq!(out, "dev 0.1.0 x --flag\n");
+
+    let mut c = propel(&t);
+    mac(&mut c);
+    let (code, out, _) = run(&mut c, &[]);
+    assert_eq!(code, 0);
+    assert!(out.contains("dev"), "the overview lists installed modules: {out}");
+    assert!(out.contains("The dev module"), "{out}");
+
+    let mut c = propel(&t);
+    mac(&mut c);
+    let (code, out, err) = run(&mut c, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    let mut c = propel(&t);
+    mac(&mut c);
+    let (code, out, _) = run(&mut c, &["version", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["engine"]["version"], "0.2.0");
+}
+
+#[test]
+fn downloads_fail_cleanly() {
+    let t = TestEnv::new();
+    // A port nothing listens on: bound, then let go.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    drop(l);
+    let (code, _, err) = run(
+        propel(&t).env("PROPEL_FAKE_RELEASES", &url),
+        &["install", "dev", "--yes", "--json"],
+    );
+    assert_eq!(code, 10, "{err}");
+    // `--json` progress lines come first; the error body is the last line.
+    assert!(err.starts_with("  Looking up Propel Dev…\n"), "{err}");
+    let last = err.trim().lines().last().unwrap();
+    let v: serde_json::Value = serde_json::from_str(last).unwrap();
+    assert_eq!(v["error"]["code"], "download_failed");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains(&url), "{msg}");
+    assert!(!msg.contains("404"), "a connection error, not an answer: {msg}");
+    assert!(!Path::new(&t.root().installed_json()).exists());
+
+    // The same from a release server that answers 404.
+    let t = TestEnv::new();
+    let (code, _, err) = run(&mut propel(&t), &["install", "dev", "--yes", "--json"]);
+    assert_eq!(code, 10, "{err}");
+    assert!(err.contains("404"), "{err}");
+}
+
+/// `propel update cli` end to end, against the release scripts' cli.json (tests/common). On
+/// Windows the running `propel.exe` is renamed aside, the new one takes its name, and the next
+/// run removes the `.old` files.
+#[test]
+fn self_update_replaces_the_running_binary() {
+    let t = TestEnv::new();
+    let me = std::fs::read(env!("CARGO_BIN_EXE_propel")).unwrap();
+    let bin = t.root().bin();
+    let names = if cfg!(windows) {
+        ["propel.exe", "ppl.exe"]
+    } else {
+        ["propel", "ppl"]
+    };
+    for n in names {
+        propel::testkit::write_exe(&bin.join(n), "");
+        std::fs::write(bin.join(n), &me).unwrap();
+    }
+    common::publish_propel(&t, "0.2.0", &me);
+    let exe = bin.join(names[0]);
+    let mut c = Command::new(&exe);
+    common::clean_env(&t, &mut c);
+    let (code, out, err) = run(
+        c.env("PROPEL_FAKE_VERSION", "0.0.1"),
+        &["update", "cli", "--yes", "--json"],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["cli"]["version"], "0.2.0", "{out}");
+    assert_eq!(v["cli"]["changed"], true, "{out}");
+    assert_eq!(std::fs::read(&exe).unwrap(), me);
+    if cfg!(windows) {
+        assert!(bin.join("propel.exe.old").is_file());
+        assert!(bin.join("ppl.exe.old").is_file());
+    }
+
+    let mut c = Command::new(&exe);
+    common::clean_env(&t, &mut c);
+    let (code, _, err) = run(&mut c, &["--version"]);
+    assert_eq!(code, 0, "{err}");
+    for n in names {
+        assert!(!bin.join(format!("{n}.old")).exists(), "{n}.old");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_runs_cmd_modules() {
+    let t = TestEnv::new();
+    let p = t.path_dir().join("propel-host.cmd");
+    std::fs::write(&p, "@echo off\r\necho host %*\r\nexit /b 3\r\n").unwrap();
+    let (code, out, err) = run(&mut propel(&t), &["host", "a"]);
+    assert_eq!(code, 3, "{err}");
+    assert_eq!(out.trim(), "host a");
+}

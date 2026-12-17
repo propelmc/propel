@@ -1,0 +1,150 @@
+# Every push and pull request: the checks scripts/pre-push.sh runs locally, on Linux, macOS and
+# Windows, plus the static musl build, the coverage gate and a pull request's title.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: scripts/privacy-check.sh
+      - name: commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BASE^{commit}" 2> /dev/null; then
+            scripts/privacy-check.sh --commits "$BASE..HEAD"
+          else
+            scripts/privacy-check.sh --commits HEAD
+          fi
+
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      # The title becomes the squash commit's subject: a Conventional Commit (AGENTS.md).
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/check-commit-msg.sh --title "$TITLE"
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+      - run: scripts/pre-push.sh --shell-only --strict
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # The installers check SHA256SUMS's signature only when minisign is on PATH: on Linux it is,
+      # so their tests run that check with the real tool (tests/installers.rs).
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y minisign > /dev/null
+          minisign -v
+      - run: cargo clippy --all-targets -- -D warnings
+      # Unit tests, the built binary end to end, and the installers (install.ps1 on Windows).
+      - run: cargo test
+
+  # The release build of the Linux targets: static, and runs anywhere.
+  musl:
+    name: musl (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - run: cargo zigbuild --release --locked --target ${{ matrix.target }}
+      - name: statically linked
+        run: |
+          set -euo pipefail
+          bin=target/${{ matrix.target }}/release/propel
+          file "$bin" | tee "$RUNNER_TEMP/file.txt"
+          grep -Eq 'statically linked|static-pie linked' "$RUNNER_TEMP/file.txt"
+          ls -l "$bin"
+          if [ "${{ matrix.target }}" = x86_64-unknown-linux-musl ]; then
+            "$bin" --version
+            # A release build ignores the test hooks (a debug build fails both checks).
+            v=$(PROPEL_FAKE_VERSION=9.9.9 PROPEL_HOME="$RUNNER_TEMP/p" "$bin" version --json | jq -r .cli.version)
+            if [ "$v" = 9.9.9 ]; then echo "::error::the release build honors PROPEL_FAKE_VERSION"; exit 1; fi
+            # A fetch failure is a row of the JSON on stdout: both streams are checked.
+            PROPEL_FAKE_RELEASES=http://127.0.0.1:1 PROPEL_HOME="$RUNNER_TEMP/p" "$bin" update --check --json > "$RUNNER_TEMP/out" 2>&1 || true
+            if grep -q 127.0.0.1 "$RUNNER_TEMP/out"; then
+              echo "::error::the release build honors PROPEL_FAKE_RELEASES"
+              cat "$RUNNER_TEMP/out"
+              exit 1
+            fi
+          fi
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # Every source file covers at least 90% of its lines (AGENTS.md "Testing Standards").
+      - run: scripts/coverage-gate.sh
