@@ -1,5 +1,6 @@
 //! Child processes `propel` waits for (the engine's machine CLI, a module's `--doctor`,
-//! `sudo -v`), behind the [`Runner`] trait so tests script them.
+//! `sudo -v`, the new shell `propel doctor` asks for `propel`), behind the [`Runner`] trait so
+//! tests script them.
 //!
 //! [`RealRunner`] captures stdout and stderr; each stderr line is handed to the caller's
 //! `progress` callback as it arrives (the engine's progress, streamed), and a [`Cmd::timeout`]
@@ -19,8 +20,11 @@ use std::time::{Duration, Instant};
 pub struct Cmd {
     pub program: PathBuf,
     pub args: Vec<OsString>,
-    /// Set (`Some`) or removed (`None`) on top of this process's environment.
+    /// Set (`Some`) or removed (`None`) on top of this process's environment (or of none, with
+    /// [`Cmd::clear_env`]).
     pub env: Vec<(String, Option<OsString>)>,
+    /// Starts the child with only [`Cmd::env`]'s variables.
+    pub clear_env: bool,
     pub timeout: Option<Duration>,
     /// Hands the child this terminal (stdin, stdout, stderr); nothing is captured.
     pub inherit: bool,
@@ -46,6 +50,11 @@ impl Cmd {
 
     pub fn env(mut self, key: &str, value: Option<OsString>) -> Cmd {
         self.env.push((key.to_owned(), value));
+        self
+    }
+
+    pub fn clear_env(mut self) -> Cmd {
+        self.clear_env = true;
         self
     }
 
@@ -126,6 +135,9 @@ impl Runner for RealRunner {
     fn run(&self, cmd: &Cmd, progress: &mut dyn FnMut(&str)) -> std::io::Result<Output> {
         let mut c = Command::new(&cmd.program);
         c.args(&cmd.args);
+        if cmd.clear_env {
+            c.env_clear();
+        }
         for (k, v) in &cmd.env {
             match v {
                 Some(v) => c.env(k, v),
@@ -224,10 +236,11 @@ mod tests {
             .env("K", Some("v".into()))
             .env("R", None)
             .timeout(Duration::from_secs(1))
+            .clear_env()
             .inherit();
         assert_eq!(c.display(), "/bin/x a b c");
         assert_eq!(c.env.len(), 2);
-        assert!(c.inherit);
+        assert!(c.inherit && c.clear_env);
         assert_eq!(c.timeout, Some(Duration::from_secs(1)));
     }
 
@@ -270,6 +283,18 @@ mod tests {
         assert_eq!(o.stderr_str(), "one\ntwo\n");
         assert_eq!(lines, ["one", "two"]);
         assert!(!o.timed_out);
+
+        // Only what it is given.
+        let o = RealRunner
+            .run(
+                &Cmd::new("/bin/sh")
+                    .args(["-c", "echo \"${K-unset}:${HOME-unset}\""])
+                    .clear_env()
+                    .env("K", Some("kv".into())),
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(o.stdout_str(), "kv:unset\n");
     }
 
     #[cfg(unix)]

@@ -25,6 +25,12 @@ curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | s
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/propelmc/propel/main/install.ps1))) box
 ```
 
+The installer puts `propel` on your PATH for new shells, scripts and coding agents included: on
+macOS and Linux it adds a line to your shell's profiles (`~/.zshenv` for zsh, so `zsh -c` finds it
+too) and links `propel` into `~/.local/bin` when you have one; on Windows it adds it to your user
+PATH. `PROPEL_NO_MODIFY_PATH=1` skips that, `propel doctor` checks what a new shell finds, and
+`propel uninstall --all` takes it all out again.
+
 ## Capabilities
 
 | Module / Repo | Command | What it does |

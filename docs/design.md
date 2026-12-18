@@ -54,7 +54,20 @@ back and, when the previous one had been set up, its setup runs again (commands/
 everything) and only the runtime `propel` installed. `--all` removes what `propel` put in
 `<root>` (`installed.json`, `staging/`, `bin/propel`, `bin/ppl`, `.lock`), and its directories
 only when that leaves them empty, so a shared `PROPEL_HOME` keeps other files
-(commands/uninstall.rs).
+(commands/uninstall.rs), and on Unix the PATH entries `install.sh` made (profiles.rs).
+
+## PATH
+
+`install.sh` makes `<root>/bin` part of PATH for every new shell, not only interactive ones
+(scripts and coding agents run `zsh -c`, `bash -lc`, or no shell at all): a guarded
+`export PATH` line in `~/.profile`, in `~/.bash_profile` or `~/.bash_login` when one exists, and
+by `$SHELL` in `~/.zshenv` and `~/.zshrc`, `~/.bashrc`, or fish's `conf.d`; and links `propel` and
+`ppl` into `~/.local/bin` when it exists or is on PATH (never over another file). Each entry is
+added once; `PROPEL_NO_MODIFY_PATH=1` skips them all. `propel doctor` runs `$SHELL` as a script
+would (minimal environment, system PATH) and warns, with the line to add, when it doesn't find
+this `propel`; `propel uninstall --all` removes exactly these entries (profiles.rs). On Windows
+`install.ps1` adds `<root>\bin` to the user's `Path` in the registry, which every new process
+gets.
 
 ## Look
 

@@ -19,7 +19,10 @@
 //! `staging/`, `bin/propel` and `bin/ppl` (with Windows' `.old` copies) and the `.lock`; the
 //! `bin/`, `modules/` and `engine/` directories and `<root>` itself only when that leaves them
 //! empty (a `PROPEL_HOME` shared with other tools keeps their files). On Windows the running
-//! `propel.exe` can't be deleted: it is left, and said so.
+//! `propel.exe` can't be deleted: it is left, and said so. On Unix it also takes out the PATH
+//! entries `install.sh` made, and only those (`profiles::remove`: the profile lines for
+//! `<root>/bin`, the links to it in `~/.local/bin`); on Windows `<root>\bin` stays on the user's
+//! `Path`, and the output says so.
 //!
 //! Without a terminal and without `--yes`, a last module's runtime stays (and the output says
 //! how to remove it); `--all` refuses before removing anything. Declining `--all`'s question is
@@ -34,6 +37,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result, code};
 use crate::fsx;
 use crate::manifest;
+use crate::profiles::{self, Removed};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -98,8 +102,9 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
     Ok(Some(report))
 }
 
-/// `--all`'s last step: what `propel` put in `<root>`, and directories only when empty.
-fn remove_propel(r: &mut Run, kept: &mut Vec<String>) {
+/// `--all`'s last step: what `propel` put in `<root>`, and directories only when empty; the PATH
+/// entries the installer made.
+fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
     let ctx = r.ctx;
     let root = &ctx.root;
     for p in [root.installed_json(), root.staging()] {
@@ -126,12 +131,13 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) {
     for d in [bin, root.modules(), root.engines()] {
         let _ = std::fs::remove_dir(d);
     }
+    let path = if ctx.platform.os == Os::Windows {
+        Removed::default()
+    } else {
+        profiles::remove(&ctx.env, &root.bin())
+    };
     if in_use.is_empty() {
         r.ui.success("Removed propel", None);
-        r.ui.status(&format!(
-            "{} may still be on your PATH in your shell profile",
-            root.bin().display()
-        ));
     } else {
         for f in &in_use {
             r.ui.warning(&format!(
@@ -140,6 +146,29 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) {
             ));
         }
     }
+    if !path.profiles.is_empty() {
+        let files: Vec<String> = path.profiles.iter().map(|p| p.display().to_string()).collect();
+        r.ui.success(
+            &format!(
+                "Removed {} from PATH in {}",
+                root.bin().display(),
+                files.join(", ")
+            ),
+            None,
+        );
+    }
+    if !path.links.is_empty() {
+        let links: Vec<String> = path.links.iter().map(|p| p.display().to_string()).collect();
+        r.ui.success(&format!("Removed the links {}", links.join(", ")), None);
+    }
+    for k in &path.kept {
+        r.ui.warning(&format!("Couldn't take propel off PATH: {k}"));
+    }
+    kept.extend(path.kept.iter().cloned());
+    if ctx.platform.os == Os::Windows {
+        r.ui.status(&format!("{} may still be on your PATH", root.bin().display()));
+    }
+    path
 }
 
 pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
@@ -207,8 +236,9 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
     if last && !remove_runtime_too && txn.state.engine.is_some() {
         r.ui.status("The Propel runtime stays; remove it with 'propel uninstall --all'");
     }
+    let mut path = Removed::default();
     if a.all {
-        remove_propel(r, &mut kept);
+        path = remove_propel(r, &mut kept);
         drop(txn);
         let _ = std::fs::remove_file(ctx.root.lock_file());
         let _ = std::fs::remove_dir(ctx.root.path());
@@ -219,6 +249,8 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
             "modules": targets,
             "runtime": runtime,
             "all": a.all,
+            "profiles": path.profiles,
+            "links": path.links,
             "kept": kept,
         }));
     } else {

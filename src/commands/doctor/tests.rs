@@ -363,3 +363,136 @@ fn statuses_and_rows() {
     t.env.set("PATH", t.path_dir());
     assert!(t.run(&["doctor"]).out.contains("2 modules installed"));
 }
+
+/// `healthy()` with `<root>/bin/propel` and `SHELL=/bin/zsh`; the new shell answers `o`.
+fn new_shell_says(o: Output) -> TestEnv {
+    let mut t = healthy();
+    crate::testkit::write_exe(&t.root().bin().join("propel"), "");
+    t.env.set("SHELL", "/bin/zsh");
+    t.runner.on(
+        |c| c.program == std::path::Path::new("/bin/zsh"),
+        move |_| o.clone(),
+    );
+    t
+}
+
+#[test]
+fn new_shells_find_propel() {
+    let t = new_shell_says(Output::default());
+    let bin = t.root().bin();
+    let ours = format!("noise from .zshenv\n{}\n", bin.join("propel").display());
+    t.runner.on(
+        |c| c.program == std::path::Path::new("/bin/zsh"),
+        move |_| Output::ok(ours.clone()),
+    );
+    let r = rows(&t, &[]);
+    let p = find(&r, "platform", "path.shell");
+    assert_eq!(p["status"], "pass", "{p}");
+    assert_eq!(p["summary"], "a new `zsh -c` finds propel");
+    // Asked as a script would: a clean environment, the system PATH, a time limit.
+    let c = t
+        .runner
+        .calls()
+        .into_iter()
+        .find(|c| c.program == std::path::Path::new("/bin/zsh"))
+        .unwrap();
+    assert!(c.clear_env);
+    assert_eq!(c.args, ["-c", "command -v propel"]);
+    assert_eq!(c.timeout, Some(crate::profiles::FRESH_SHELL_TIMEOUT));
+    let o = t.run(&["doctor"]);
+    assert!(o.out.contains("Scripts and agents"), "{}", o.out);
+    assert_eq!(o.code, 0);
+
+    // An alias or a function counts.
+    let t = new_shell_says(Output::ok("propel\n"));
+    assert_eq!(find(&rows(&t, &[]), "platform", "path.shell")["status"], "pass");
+}
+
+#[test]
+fn new_shells_that_dont_find_propel() {
+    let t = new_shell_says(Output::failed(1, ""));
+    let bin = t.root().bin();
+    let r = rows(&t, &[]);
+    let p = find(&r, "platform", "path.shell");
+    assert_eq!(p["status"], "warn");
+    assert!(
+        p["summary"]
+            .as_str()
+            .unwrap()
+            .contains("a new `zsh -c` doesn't find propel"),
+        "{p}"
+    );
+    assert_eq!(
+        p["fix"],
+        format!("echo 'export PATH=\"{}:$PATH\"' >> ~/.zshenv", bin.display())
+    );
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 0, "a warning: propel itself works");
+    assert!(o.out.contains(">> ~/.zshenv"), "{}", o.out);
+
+    // Another propel first.
+    let other = t.dir.path().join("other/propel");
+    crate::testkit::write_exe(&other, "");
+    let found = format!("{}\n", other.display());
+    t.runner.on(
+        |c| c.program == std::path::Path::new("/bin/zsh"),
+        move |_| Output::ok(found.clone()),
+    );
+    let p = find(&rows(&t, &[]), "platform", "path.shell").clone();
+    assert_eq!(p["status"], "warn");
+    assert!(
+        p["summary"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("runs {}", other.display())),
+        "{p}"
+    );
+    assert!(p["fix"].as_str().unwrap().contains(">> ~/.zshenv"));
+
+    // Successful but silent.
+    let t = new_shell_says(Output::ok(" \n"));
+    assert_eq!(find(&rows(&t, &[]), "platform", "path.shell")["status"], "warn");
+
+    // One that hangs, or can't start.
+    let t = new_shell_says(Output {
+        timed_out: true,
+        ..Output::default()
+    });
+    let p = find(&rows(&t, &[]), "platform", "path.shell").clone();
+    assert_eq!(p["status"], "warn");
+    assert!(
+        p["summary"].as_str().unwrap().contains("didn't answer within 5s"),
+        "{p}"
+    );
+    let t = new_shell_says(Output::default());
+    t.runner.fail_spawn("/bin/zsh");
+    let p = find(&rows(&t, &[]), "platform", "path.shell").clone();
+    assert!(
+        p["summary"]
+            .as_str()
+            .unwrap()
+            .contains("couldn't start a new `zsh -c`"),
+        "{p}"
+    );
+}
+
+#[test]
+fn new_shells_not_checked() {
+    // No <root>/bin/propel (a development build), an unknown shell, or Windows.
+    let mut t = healthy();
+    t.env.set("SHELL", "/bin/zsh");
+    let r = rows(&t, &[]);
+    assert!(!r.iter().any(|x| x["id"] == "path.shell"));
+    crate::testkit::write_exe(&t.root().bin().join("propel"), "");
+    t.env.set("SHELL", "/bin/tcsh");
+    assert!(!rows(&t, &[]).iter().any(|x| x["id"] == "path.shell"));
+    let mut t = new_shell_says(Output::failed(1, ""));
+    t.platform.os = crate::ctx::Os::Windows;
+    assert!(!rows(&t, &[]).iter().any(|x| x["id"] == "path.shell"));
+    assert!(
+        t.runner
+            .calls()
+            .iter()
+            .all(|c| c.program != std::path::Path::new("/bin/zsh"))
+    );
+}

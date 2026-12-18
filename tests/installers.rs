@@ -28,6 +28,7 @@ fn installers_carry_the_release_key() {
 mod sh {
     use super::*;
     use common::{publish_script_engine, run};
+    use propel::profiles::{fish_line, plain_line, posix_line};
 
     fn install_sh(t: &TestEnv) -> Command {
         let mut c = Command::new("/bin/sh");
@@ -42,13 +43,35 @@ mod sh {
         c
     }
 
-    fn profile(t: &TestEnv) -> PathBuf {
-        let home = t.dir.path().join("home");
-        if cfg!(target_os = "macos") {
-            home.join(".bash_profile")
-        } else {
-            home.join(".bashrc")
+    fn home(t: &TestEnv) -> PathBuf {
+        t.dir.path().join("home")
+    }
+
+    /// What the installer appends to a profile for `t`'s `<root>/bin`.
+    fn block(t: &TestEnv) -> String {
+        format!("\n# Propel\n{}\n", posix_line(&t.root().bin()))
+    }
+
+    fn read(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    /// The files under `home` (`.local/bin` entries included), sorted.
+    fn files(home: &Path) -> Vec<String> {
+        fn walk(d: &Path, base: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() && !p.is_symlink() {
+                    walk(&p, base, out);
+                } else {
+                    out.push(p.strip_prefix(base).unwrap().display().to_string());
+                }
+            }
         }
+        let mut v = Vec::new();
+        walk(home, home, &mut v);
+        v.sort();
+        v
     }
 
     #[test]
@@ -74,10 +97,18 @@ mod sh {
             "{err}"
         );
         assert!(out.contains("Propel Dev 0.1.0 installed"), "{out}");
-        let p = std::fs::read_to_string(profile(&t)).unwrap();
-        assert_eq!(
-            p,
-            format!("\n# Propel\nexport PATH=\"{}:$PATH\"\n", bin.display())
+        // bash: login shells (~/.profile) and interactive ones (~/.bashrc).
+        let home = home(&t);
+        assert_eq!(files(&home), [".bashrc", ".profile"]);
+        for f in [".bashrc", ".profile"] {
+            assert_eq!(read(&home.join(f)), block(&t), "{f}");
+        }
+        assert!(
+            err.contains(&format!(
+                "Added {} to PATH in ~/.profile, ~/.bashrc",
+                bin.display()
+            )),
+            "{err}"
         );
 
         // The Box one-liner on the same machine: Box beside Dev, on the same runtime.
@@ -94,11 +125,16 @@ mod sh {
         assert_eq!(mods, ["box", "dev"]);
         assert_eq!(state["engine"]["active"], "0.2.0");
 
-        // Again: the profile isn't touched twice; no modules: the next step is suggested.
-        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        // Again, with <root>/bin on PATH: no profile is touched twice; no modules: the next step
+        // is suggested.
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let (code, _, err) = run(install_sh(&t).env("PATH", path), &[]);
         assert_eq!(code, 0, "{err}");
         assert!(err.contains("  ➜  Next  propel install dev"), "{err}");
-        assert_eq!(std::fs::read_to_string(profile(&t)).unwrap(), p);
+        assert!(!err.contains("Added"), "{err}");
+        for f in [".bashrc", ".profile"] {
+            assert_eq!(read(&home.join(f)), block(&t), "{f}");
+        }
         assert!(!bin.join(".propel.new").exists());
     }
 
@@ -113,14 +149,191 @@ mod sh {
             std::fs::read_to_string(&gh).unwrap(),
             format!("{}\n", t.root().bin().display())
         );
-        assert!(!profile(&t).exists());
-        let (code, _, _) = run(install_sh(&t).env("PROPEL_NO_MODIFY_PATH", "1"), &[]);
-        assert_eq!(code, 0);
-        assert!(!profile(&t).exists());
-        let fish = t.dir.path().join("home/.config/fish/conf.d/propel.fish");
-        let (code, _, _) = run(install_sh(&t).env("SHELL", "/usr/bin/fish"), &[]);
-        assert_eq!(code, 0);
-        assert!(std::fs::read_to_string(fish).unwrap().contains("fish_add_path"));
+        // No profile, no link (a GitHub runner's ~/.local/bin included).
+        let local = home(&t).join(".local/bin");
+        std::fs::create_dir_all(&local).unwrap();
+        assert_eq!(files(&home(&t)), Vec::<String>::new());
+        let (code, _, err) = run(install_sh(&t).env("GITHUB_PATH", &gh), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(files(&home(&t)), Vec::<String>::new());
+        let (code, _, err) = run(install_sh(&t).env("PROPEL_NO_MODIFY_PATH", "1"), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(files(&home(&t)), Vec::<String>::new());
+        // No HOME (PROPEL_HOME is enough): nothing to write to.
+        let (code, _, err) = run(install_sh(&t).env_remove("HOME"), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(files(&home(&t)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_shell_gets_its_profiles() {
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let home = home(&t);
+        let bin = t.root().bin();
+
+        // zsh: ~/.zshenv (`zsh -c`), ${ZDOTDIR:-~}/.zshrc; an earlier installer's line counts.
+        std::fs::create_dir_all(&home).unwrap();
+        let earlier = format!("setopt x\n\n# Propel\n{}\n", plain_line(&bin));
+        std::fs::write(home.join(".zshrc"), &earlier).unwrap();
+        let (code, _, err) = run(install_sh(&t).env("SHELL", "/bin/zsh"), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(files(&home), [".profile", ".zshenv", ".zshrc"]);
+        assert_eq!(read(&home.join(".zshenv")), block(&t));
+        assert_eq!(read(&home.join(".zshrc")), earlier);
+        assert!(
+            err.contains("PATH in ~/.profile, ~/.zshenv (open a new terminal"),
+            "{err}"
+        );
+        let zdot = t.dir.path().join("zdot");
+        let (code, _, err) = run(install_sh(&t).env("SHELL", "/bin/zsh").env("ZDOTDIR", &zdot), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(read(&zdot.join(".zshrc")), block(&t));
+
+        // bash -l reads ~/.bash_profile instead of ~/.profile when it exists, else ~/.bash_login.
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let home = self::home(&t);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".bash_login"), "x").unwrap();
+        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(read(&home.join(".bash_login")), format!("x{}", block(&t)));
+        std::fs::write(home.join(".bash_profile"), "").unwrap();
+        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(read(&home.join(".bash_profile")), block(&t));
+        assert_eq!(
+            files(&home),
+            [".bash_login", ".bash_profile", ".bashrc", ".profile"]
+        );
+
+        // fish: its conf.d (read by `fish -c` too); any other shell: ~/.profile.
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let home = self::home(&t);
+        let (code, _, err) = run(install_sh(&t).env("SHELL", "/usr/bin/fish"), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            read(&home.join(".config/fish/conf.d/propel.fish")),
+            format!("\n# Propel\n{}\n", fish_line(&t.root().bin()))
+        );
+        assert_eq!(files(&home), [".config/fish/conf.d/propel.fish", ".profile"]);
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let (code, _, err) = run(install_sh(&t).env("SHELL", "/bin/ksh"), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(files(&self::home(&t)), [".profile"]);
+    }
+
+    #[test]
+    fn links_into_local_bin() {
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let bin = t.root().bin();
+        let local = home(&t).join(".local/bin");
+        // Neither there nor on PATH: not made.
+        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert!(!local.exists());
+        // There: linked, to <root>/bin's.
+        std::fs::create_dir_all(&local).unwrap();
+        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        assert_eq!(code, 0, "{err}");
+        for n in ["propel", "ppl"] {
+            assert_eq!(std::fs::read_link(local.join(n)).unwrap(), bin.join(n), "{n}");
+        }
+        assert!(err.contains("Linked propel and ppl into ~/.local/bin"), "{err}");
+        let (code, _, err) = run(&mut install_sh(&t), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert!(!err.contains("Linked"), "once: {err}");
+
+        // On PATH but missing: made. Another's file there stays.
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let local = home(&t).join(".local/bin");
+        let path = format!("{}:/usr/bin:/bin", local.display());
+        let (code, _, err) = run(install_sh(&t).env("PATH", &path), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert!(local.join("propel").is_symlink());
+        std::fs::remove_file(local.join("propel")).unwrap();
+        std::fs::write(local.join("propel"), "mine").unwrap();
+        std::fs::remove_file(local.join("ppl")).unwrap();
+        std::os::unix::fs::symlink("/elsewhere/ppl", local.join("ppl")).unwrap();
+        let (code, _, err) = run(install_sh(&t).env("PATH", &path), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(read(&local.join("propel")), "mine");
+        assert_eq!(
+            std::fs::read_link(local.join("ppl")).unwrap(),
+            Path::new("/elsewhere/ppl")
+        );
+        assert!(
+            err.contains("Left ~/.local/bin/propel alone: it isn't Propel's"),
+            "{err}"
+        );
+        assert!(err.contains("Left ~/.local/bin/ppl alone"), "{err}");
+
+        // A <root> a profile line can't hold: linked, and said so.
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let local = home(&t).join(".local/bin");
+        std::fs::create_dir_all(&local).unwrap();
+        let root = t.dir.path().join("a$b");
+        let (code, _, err) = run(install_sh(&t).env("PROPEL_HOME", &root), &[]);
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("PATH yourself"), "{err}");
+        assert_eq!(files(&home(&t)), [".local/bin/ppl", ".local/bin/propel"]);
+    }
+
+    /// The real shells this machine has, as a script or an agent starts them: `zsh -c` and
+    /// `bash -l -c` with nothing but HOME and the system PATH find propel after the install,
+    /// `propel doctor` says so, and after `propel uninstall --all` they don't.
+    #[test]
+    fn new_shells_find_propel() {
+        for (shell, args) in [("/bin/zsh", &["-c"][..]), ("/bin/bash", &["-l", "-c"][..])] {
+            if !Path::new(shell).is_file() {
+                continue;
+            }
+            let t = TestEnv::new();
+            publish_this_propel(&t, "0.1.0");
+            let home = home(&t);
+            let finds = || {
+                let o = Command::new(shell)
+                    .args(args)
+                    .arg("command -v propel")
+                    .env_clear()
+                    .env("HOME", &home)
+                    .env("PATH", propel::profiles::SYSTEM_PATH)
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&o.stdout).trim().to_owned()
+            };
+            assert_eq!(finds(), "", "{shell}: not before");
+            let (code, _, err) = run(install_sh(&t).env("SHELL", shell), &[]);
+            assert_eq!(code, 0, "{shell}: {err}");
+            let propel = t.root().bin().join("propel");
+            assert_eq!(finds(), propel.display().to_string(), "{shell}");
+
+            let mut c = Command::new(&propel);
+            clean_env(&t, &mut c);
+            let (_, out, err) = run(c.env("SHELL", shell), &["doctor", "--json"]);
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+            let row = v["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == "path.shell")
+                .unwrap_or_else(|| panic!("{shell}: {v}"))
+                .clone();
+            assert_eq!(row["status"], "pass", "{shell}: {row}");
+
+            let mut c = Command::new(&propel);
+            clean_env(&t, &mut c);
+            let (code, out, err) = run(&mut c, &["uninstall", "--all", "--yes"]);
+            assert_eq!(code, 0, "{shell}: {out}{err}");
+            assert_eq!(finds(), "", "{shell}: not after");
+            assert_eq!(files(&home), Vec::<String>::new(), "{shell}");
+        }
     }
 
     #[test]

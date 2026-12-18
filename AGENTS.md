@@ -38,8 +38,8 @@ machine (platform, environment, root, release server, key, process runner, promp
   `exec`), `engine.rs` (the engine's machine CLI as a subprocess, its errors in `propel` terms),
   `commands/` (the built-ins), `manifest.rs` (release manifests, signatures, downloads),
   `solver.rs` (the one shared engine), `state.rs` (`installed.json`), `archive.rs` (safe
-  extraction), `ui.rs` (the look shared with `propel-dev`), `paths.rs`, `fsx.rs`, `http.rs`,
-  `process.rs`, `error.rs`.
+  extraction), `profiles.rs` (the PATH entries `install.sh` makes for new shells), `ui.rs` (the
+  look shared with `propel-dev`), `paths.rs`, `fsx.rs`, `http.rs`, `process.rs`, `error.rs`.
 
 ## Invariants
 

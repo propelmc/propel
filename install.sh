@@ -10,7 +10,8 @@
 # 2. Downloads it and the release's SHA256SUMS, and checks the binary against it. With
 #    `minisign` installed, SHA256SUMS's signature is checked against Propel's release key too.
 # 3. Puts it in <root>/bin (<root>: $PROPEL_HOME, else ~/.propel), `ppl` a link to it.
-# 4. Adds <root>/bin to PATH in your shell's profile (in a GitHub Actions job, to $GITHUB_PATH).
+# 4. Adds <root>/bin to PATH for new shells, scripts and agents included: shell profiles, and
+#    links in ~/.local/bin when you have one (`add_to_path`; in a GitHub Actions job, $GITHUB_PATH).
 # 5. Runs `propel install <modules>`.
 #
 # Running it again updates `propel` and installs the modules named, alongside the ones there.
@@ -18,7 +19,7 @@
 # Environment:
 #   PROPEL_HOME             where Propel lives (default ~/.propel)
 #   PROPEL_VERSION          a `propel` release to install (e.g. 0.1.0; default the latest)
-#   PROPEL_NO_MODIFY_PATH   1: leave shell profiles alone
+#   PROPEL_NO_MODIFY_PATH   1: leave shell profiles and ~/.local/bin alone
 #   PROPEL_INSTALL_BASE     the release server (default https://github.com; for tests)
 #   PROPEL_INSTALL_PUBKEY   the minisign key SHA256SUMS is checked with (for tests)
 set -eu
@@ -100,36 +101,95 @@ sha256() {
   fi
 }
 
-# `add_to_path DIR`: makes DIR part of PATH for new shells (and later GitHub Actions steps).
+# `tilde FILE`: FILE with $HOME written as ~, for messages.
+tilde() {
+  # shellcheck disable=SC2088 # a ~ for people to read, not to expand
+  case $1 in
+    "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# `add_line FILE LINE [OLD]`: appends `# Propel` and LINE to FILE (made if missing) unless it has
+# LINE, or OLD (what an earlier installer wrote), as a line of its own.
+add_line() {
+  if [ -f "$1" ] && { grep -qxF "$2" "$1" || { [ -n "${3:-}" ] && grep -qxF "$3" "$1"; }; }; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$1")"
+  printf '\n# Propel\n%s\n' "$2" >> "$1"
+  added="$added${added:+, }$(tilde "$1")"
+}
+
+# `add_to_path DIR`: makes DIR part of PATH for new shells, interactive or not (in a GitHub
+# Actions job, for later steps instead). src/profiles.rs is the other half: `propel doctor`
+# checks what a new non-interactive shell finds and `propel uninstall --all` removes these.
+#
+# - `~/.profile` (sh, dash, ksh and bash login shells; a Linux desktop session reads it at login),
+#   and `~/.bash_profile` or else `~/.bash_login` when one exists (`bash -l` reads it instead);
+# - per $SHELL: zsh `~/.zshenv` (every zsh reads it, `zsh -c` too) and `${ZDOTDIR:-~}/.zshrc`;
+#   bash `~/.bashrc` (interactive; non-interactive bash reads no file at all); fish
+#   `~/.config/fish/conf.d/propel.fish`;
+# - `propel` and `ppl` linked into `~/.local/bin` when that directory exists or is on PATH:
+#   where it is on PATH, a program that reads no profile finds them too. Nothing there is
+#   replaced but those links.
+#
+# Each line is added once (a re-install adds nothing) and puts DIR first on PATH only when it
+# isn't there yet. PROPEL_NO_MODIFY_PATH=1 leaves profiles and ~/.local/bin alone.
 add_to_path() {
   if [ -n "${GITHUB_PATH:-}" ]; then
     echo "$1" >> "$GITHUB_PATH"
-  fi
-  case ":${PATH:-}:" in
-    *":$1:"*) return 0 ;;
-  esac
-  if [ "${PROPEL_NO_MODIFY_PATH:-0}" = 1 ] || [ -n "${GITHUB_PATH:-}" ]; then
     return 0
   fi
-  line="export PATH=\"$1:\$PATH\""
+  [ "${PROPEL_NO_MODIFY_PATH:-0}" != 1 ] && [ -n "${HOME:-}" ] || return 0
+  link_local "$1"
+  case $1 in
+    *[\"\$\`\\]*)
+      say "Add $1 to PATH yourself: a shell profile can't hold its \", \$, \` or \\"
+      return 0
+      ;;
+  esac
+  added=''
+  line="case \":\$PATH:\" in *\":$1:\"*) ;; *) export PATH=\"$1:\$PATH\" ;; esac"
+  old="export PATH=\"$1:\$PATH\""
+  add_line "$HOME/.profile" "$line" "$old"
+  if [ -f "$HOME/.bash_profile" ]; then
+    add_line "$HOME/.bash_profile" "$line" "$old"
+  elif [ -f "$HOME/.bash_login" ]; then
+    add_line "$HOME/.bash_login" "$line" "$old"
+  fi
   case ${SHELL:-} in
-    */zsh) profile="$HOME/.zshrc" ;;
-    */bash)
-      profile="$HOME/.bashrc"
-      [ "$(uname -s)" != Darwin ] || profile="$HOME/.bash_profile"
+    */zsh)
+      add_line "$HOME/.zshenv" "$line" "$old"
+      add_line "${ZDOTDIR:-$HOME}/.zshrc" "$line" "$old"
       ;;
-    */fish)
-      profile="$HOME/.config/fish/conf.d/propel.fish"
-      line="fish_add_path \"$1\""
-      ;;
-    *) profile="$HOME/.profile" ;;
+    */bash) add_line "$HOME/.bashrc" "$line" "$old" ;;
+    */fish) add_line "$HOME/.config/fish/conf.d/propel.fish" "fish_add_path \"$1\"" ;;
   esac
-  if [ -f "$profile" ] && grep -qF "$line" "$profile"; then
-    return 0
-  fi
-  mkdir -p "$(dirname "$profile")"
-  printf '\n# Propel\n%s\n' "$line" >> "$profile"
-  say "Added $1 to PATH in $profile (open a new terminal to use it)"
+  [ -z "$added" ] || say "Added $1 to PATH in $added (open a new terminal to use it)"
+}
+
+# `link_local DIR`: links propel and ppl into ~/.local/bin, to DIR's, when that directory exists
+# or is on PATH; a file of another's there stays.
+link_local() {
+  dir="$HOME/.local/bin"
+  [ "$1" != "$dir" ] || return 0
+  case ":${PATH:-}:" in
+    *":$dir:"*) mkdir -p "$dir" ;;
+    *) [ -d "$dir" ] || return 0 ;;
+  esac
+  linked=''
+  for n in propel ppl; do
+    if [ -L "$dir/$n" ] && [ "$(readlink "$dir/$n")" = "$1/$n" ]; then
+      continue
+    elif [ -e "$dir/$n" ] || [ -L "$dir/$n" ]; then
+      say "Left $(tilde "$dir/$n") alone: it isn't Propel's"
+    else
+      ln -s "$1/$n" "$dir/$n"
+      linked="$linked${linked:+ and }$n"
+    fi
+  done
+  [ -z "$linked" ] || say "Linked $linked into $(tilde "$dir")"
 }
 
 main() {
