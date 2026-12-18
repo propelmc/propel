@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# setup-propel: the front door for Minecraft plugin CI (`uses: propelmc/propel@v0.1.1`). Installs
+# setup-propel: the front door for Minecraft plugin CI (`uses: propelmc/propel@v0.1.2`). Installs
 # `propel` with this action's own install.sh, then `propel install <modules> --yes` (Propel Box,
 # `box`, by default), which downloads the Propel runtime and sets it up (`--ci`: the KVM udev
 # rule, the socket-activated service), and gives the runner user the service's socket and API
 # token through POSIX ACLs. Later steps build the plugin with any build tool and run a disposable
 # server with `propel run` (short for `propel box run`), optionally around a test command:
 #
-#   - uses: propelmc/propel@v0.1.1
+#   - uses: propelmc/propel@v0.1.2
 #   - run: ./gradlew build
 #   - run: propel run paper@1.21.4 --eula --plugin build/libs/my-plugin.jar -- ./gradlew test
 #
