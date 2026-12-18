@@ -302,7 +302,7 @@ impl Ctx {
         let no_color = env.non_empty("NO_COLOR").is_some();
         let ci = env.str("CI").is_some_and(|v| v != "false" && v != "0");
         Ok(Ctx {
-            root: Root::resolve(&env, platform.os, probe.exe.as_deref())?,
+            root: Root::resolve(&env, platform.os, &probe)?,
             platform,
             exe: probe.exe,
             euid,

@@ -126,8 +126,8 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
         }
     }
     let mut in_use = Vec::new();
-    for n in ["propel", "ppl"] {
-        let exe = bin.join(ctx.platform.exe(n));
+    for n in crate::paths::front_doors(ctx.platform.os) {
+        let exe = bin.join(n);
         let old = PathBuf::from(format!("{}.old", exe.display()));
         for f in [exe, old] {
             match std::fs::remove_file(&f) {

@@ -143,10 +143,10 @@ fn platform(r: &Run, state: &Result<Installed>) -> Vec<Row> {
     if bin.is_dir() {
         // However PATH spells it: `<root>` found from this `propel` is spelled as its link was.
         let real = std::fs::canonicalize(&bin).ok();
-        let on_path = ctx.env.get("PATH").is_some_and(|p| {
-            std::env::split_paths(p)
-                .any(|d| d == bin || real.is_some() && std::fs::canonicalize(&d).ok() == real)
-        });
+        let on_path = ctx
+            .env
+            .get("PATH")
+            .is_some_and(|p| std::env::split_paths(p).any(|d| fsx::same_path(&d, &bin, real.as_deref())));
         rows.push(if on_path {
             row(
                 "platform",

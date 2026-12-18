@@ -1,17 +1,20 @@
 //! `<root>` and everything under it (spec §3.1), resolved by [`Root::resolve`]:
 //!
 //! 1. `$PROPEL_HOME`, when set (made absolute against the working directory);
-//! 2. else the Propel home this `propel` is installed in ([`installed_root`]), so a home the
+//! 2. else the Propel home this `propel` is installed in (`installed_root`), so a home the
 //!    installer was given with `PROPEL_HOME` stays this `propel`'s in every new shell, where
 //!    nothing sets it, `propel doctor`'s and `propel uninstall`'s view of PATH included;
 //! 3. else `~/.propel` on Unix and `%LOCALAPPDATA%\propel` on Windows (a `cargo run` build, a
 //!    copy of `propel` somewhere else).
 //!
-//! [`installed_root`] trusts the binary's location only when it is one the installers make:
-//! with symlinks resolved (a link in `~/.local/bin`, `ppl`), this `propel` is `<root>/bin/propel`
-//! or `<root>/bin/ppl` (`.exe` on Windows), and `<root>/bin` holds both, as the installers leave
-//! it, or `<root>/installed.json` exists. Its spelling is the resolved one, but for the default
-//! root's when that is the same directory (a symlinked home).
+//! `installed_root` trusts the binary's location only when it is one the installers make, and
+//! this user's: with its own links followed (a link in `~/.local/bin`, `ppl`), this `propel` is
+//! `<root>/bin/propel` or `<root>/bin/ppl` (`.exe` on Windows); on Unix `<root>` is owned by the
+//! user running it (so `sudo propel` doesn't take over a user's home); and `<root>` has an
+//! `installed.json`, or `<root>/bin` holds both names and nothing but the front door's files
+//! ([`is_propel_bin`]: not a shared `/usr/local/bin` or `~/.local/bin`). `<root>` is spelled as
+//! those links lead to it (directories unresolved; Linux's `current_exe` is resolved already),
+//! but as the default root when that is the same directory (a symlinked home).
 //!
 //! ```text
 //! <root>/bin/propel[.exe], ppl[.exe]      the front door
@@ -28,8 +31,10 @@
 //! or space, which Windows strips, so two names would be one file there). `installed.json` is
 //! held to the same rules when it is read (`state.rs`).
 
-use crate::ctx::{Env, Os, Platform};
+use crate::ctx::{Env, Os, Platform, Probe};
 use crate::error::{Error, Result};
+use crate::fsx;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,20 +45,24 @@ impl Root {
         Root(path.into())
     }
 
-    /// `PROPEL_HOME` (made absolute against the working directory), else the Propel home `exe`
-    /// (this `propel`) is installed in, else the platform default.
-    pub fn resolve(env: &Env, os: Os, exe: Option<&Path>) -> Result<Root> {
+    /// `PROPEL_HOME` (made absolute against the working directory), else the Propel home this
+    /// `propel` (`probe.exe`, run by `probe.euid`) is installed in, else the platform default.
+    pub fn resolve(env: &Env, os: Os, probe: &Probe) -> Result<Root> {
         if let Some(home) = env.non_empty("PROPEL_HOME") {
             let p = PathBuf::from(home);
             let p = std::path::absolute(&p).map_err(|e| Error::io(p.display(), &e))?;
             return Ok(Root(p));
         }
         let default = Root::default_path(env, os);
-        let Some(installed) = exe.and_then(|e| installed_root(e, os)) else {
+        let installed = probe
+            .exe
+            .as_deref()
+            .and_then(|e| installed_root(e, os, probe.euid));
+        let Some(installed) = installed else {
             return default.map(Root);
         };
         Ok(Root(match default {
-            Ok(d) if same_dir(&d, &installed) => d,
+            Ok(d) if fsx::same_path(&d, &installed, std::fs::canonicalize(&installed).ok().as_deref()) => d,
             _ => installed,
         }))
     }
@@ -120,37 +129,91 @@ impl Root {
     }
 }
 
-/// The Propel home the program `exe` is installed in, by the layout the installers make (the
-/// module doc); `None` when `exe` isn't in one.
-pub fn installed_root(exe: &Path, os: Os) -> Option<PathBuf> {
-    let exe = follow_links(exe)?;
-    let names = match os {
+/// The front door's names in `<root>/bin`: `propel` and its alias `ppl`.
+pub fn front_doors(os: Os) -> [&'static str; 2] {
+    match os {
         Os::Windows => ["propel.exe", "ppl.exe"],
         _ => ["propel", "ppl"],
-    };
-    let is = |a: &std::ffi::OsStr, b: &str| match os {
+    }
+}
+
+/// `a` and `b` as `os` compares file names (Windows: any case).
+fn same_name(a: &OsStr, b: &str, os: Os) -> bool {
+    match os {
         Os::Windows => a.to_str().is_some_and(|a| a.eq_ignore_ascii_case(b)),
         _ => a == b,
+    }
+}
+
+/// Whether `name` in `<root>/bin` is one of the front door's files: a front door, a Windows
+/// update's `.old` copy of one, or one on its way in (`install.sh`'s `.propel.new`, an update's
+/// `.<name>.new-<unique>`).
+fn front_door_file(name: &OsStr, os: Os) -> bool {
+    front_doors(os).iter().any(|n| {
+        let new = name
+            .to_str()
+            .and_then(|s| s.strip_prefix('.'))
+            .is_some_and(|s| s.starts_with(&format!("{n}.new")));
+        same_name(name, n, os) || same_name(name, &format!("{n}.old"), os) || new
+    })
+}
+
+/// Whether `bin` is a directory of Propel's own: it has `propel` and nothing but the front
+/// door's files. Not a directory shared with other programs (`~/.local/bin`, `/usr/local/bin`),
+/// whose PATH entries are its users' too.
+pub fn is_propel_bin(bin: &Path, os: Os) -> bool {
+    let Ok(entries) = std::fs::read_dir(bin) else {
+        return false;
     };
+    let mut propel = false;
+    for e in entries {
+        let Ok(e) = e else {
+            return false;
+        };
+        let name = e.file_name();
+        if !front_door_file(&name, os) {
+            return false;
+        }
+        propel |= same_name(&name, front_doors(os)[0], os);
+    }
+    propel
+}
+
+/// The Propel home the program `exe`, run by `euid`, is installed in, by the layout the
+/// installers make (the module doc); `None` when `exe` isn't in one.
+fn installed_root(exe: &Path, os: Os, euid: Option<u32>) -> Option<PathBuf> {
+    let exe = follow_links(exe)?;
+    let doors = front_doors(os);
     let name = exe.file_name()?;
-    if !names.iter().any(|n| is(name, n)) {
+    if !doors.iter().any(|n| same_name(name, n, os)) {
         return None;
     }
     let bin = exe.parent()?;
-    if !is(bin.file_name()?, "bin") {
+    if !same_name(bin.file_name()?, "bin", os) {
         return None;
     }
     let root = bin.parent()?;
-    let both = names
-        .iter()
-        .all(|n| std::fs::symlink_metadata(bin.join(n)).is_ok());
-    (both || root.join("installed.json").is_file()).then(|| root.to_path_buf())
+    #[cfg(unix)]
+    if let Some(uid) = euid {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(root).ok()?.uid() != uid {
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = euid;
+    let both = || {
+        doors
+            .iter()
+            .all(|n| std::fs::symlink_metadata(bin.join(n)).is_ok())
+    };
+    let ours = root.join("installed.json").is_file() || is_propel_bin(bin, os) && both();
+    ours.then(|| root.to_path_buf())
 }
 
 /// The file `p` leads to through its own links (`~/.local/bin/propel`, `ppl`), keeping the
-/// directories' spelling: the installer's, as its links and PATH lines have it (Linux's
-/// `current_exe` is resolved already), tidied (no `.` or doubled `/`). A path with `..` in it
-/// is resolved altogether.
+/// directories' spelling: the installer's, as its links and PATH lines have it, tidied (no `.`
+/// or doubled `/`). A path with `..` in it is resolved altogether.
 fn follow_links(p: &Path) -> Option<PathBuf> {
     let mut p = p.to_path_buf();
     // As many as the kernel follows (Linux's MAXSYMLINKS).
@@ -165,11 +228,6 @@ fn follow_links(p: &Path) -> Option<PathBuf> {
         p = p.parent()?.join(target);
     }
     None
-}
-
-/// Whether `a` and `b` name one directory, symlinks resolved.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// A module name: non-empty ASCII `[a-z0-9_-]`.
@@ -250,47 +308,65 @@ mod tests {
     fn root_resolution() {
         let d = tempfile::tempdir().unwrap();
         let env = Env::from_pairs([("PROPEL_HOME", d.path().as_os_str())]);
-        assert_eq!(Root::resolve(&env, Os::Linux, None).unwrap().path(), d.path());
+        assert_eq!(
+            Root::resolve(&env, Os::Linux, &Probe::default()).unwrap().path(),
+            d.path()
+        );
         // Relative: made absolute.
         let env = Env::from_pairs([("PROPEL_HOME", "rel")]);
-        assert!(Root::resolve(&env, Os::Linux, None).unwrap().path().is_absolute());
+        assert!(
+            Root::resolve(&env, Os::Linux, &Probe::default())
+                .unwrap()
+                .path()
+                .is_absolute()
+        );
 
         let home = std::env::temp_dir();
         let env = Env::from_pairs([("HOME", home.as_os_str()), ("PROPEL_HOME", "".as_ref())]);
         assert_eq!(
-            Root::resolve(&env, Os::Linux, None).unwrap().path(),
+            Root::resolve(&env, Os::Linux, &Probe::default()).unwrap().path(),
             home.join(".propel")
         );
         assert_eq!(
-            Root::resolve(&env, Os::Macos, None).unwrap().path(),
+            Root::resolve(&env, Os::Macos, &Probe::default()).unwrap().path(),
             home.join(".propel")
         );
         let env = Env::from_pairs([("LOCALAPPDATA", home.as_os_str())]);
         assert_eq!(
-            Root::resolve(&env, Os::Windows, None).unwrap().path(),
+            Root::resolve(&env, Os::Windows, &Probe::default())
+                .unwrap()
+                .path(),
             home.join("propel")
         );
 
-        let e = Root::resolve(&Env::default(), Os::Linux, None).unwrap_err();
+        let e = Root::resolve(&Env::default(), Os::Linux, &Probe::default()).unwrap_err();
         assert_eq!(e.code, "env_unsupported");
         assert!(e.message.contains("HOME"));
         let e = Root::resolve(
             &Env::from_pairs([("LOCALAPPDATA", "relative")]),
             Os::Windows,
-            None,
+            &Probe::default(),
         )
         .unwrap_err();
         assert!(e.message.contains("LOCALAPPDATA"));
     }
 
-    /// `<dir>/<root>/bin/propel` and `ppl` (a copy, as on Windows), `names` their names.
-    fn installed(dir: &Path, root: &str, names: [&str; 2]) -> PathBuf {
-        let bin = dir.join(root).join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
+    /// `bin` (made) with an empty file for each of `names`; the first's path.
+    fn installed(bin: &Path, names: &[&str]) -> PathBuf {
+        std::fs::create_dir_all(bin).unwrap();
         for n in names {
             std::fs::write(bin.join(n), "").unwrap();
         }
         bin.join(names[0])
+    }
+
+    /// `exe` run by this user.
+    fn probe(exe: &Path) -> Probe {
+        Probe {
+            exe: Some(exe.to_path_buf()),
+            euid: Some(crate::testkit::this_uid()),
+            ..Probe::default()
+        }
     }
 
     #[test]
@@ -299,55 +375,97 @@ mod tests {
         let home = d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let env = Env::from_pairs([("HOME", home.as_os_str())]);
-        let resolve = |env: &Env, exe: &Path| Root::resolve(env, Os::Linux, Some(exe)).unwrap().0;
+        let resolve = |env: &Env, exe: &Path| Root::resolve(env, Os::Linux, &probe(exe)).unwrap().0;
         let default = home.join(".propel");
 
-        // <root>/bin with propel and ppl beside it: <root>, from either.
-        let exe = installed(d.path(), "custom", ["propel", "ppl"]);
+        // <root>/bin with propel and ppl (and nothing else of note): <root>, from either.
         let custom = d.path().join("custom");
+        let exe = installed(&custom.join("bin"), &["propel", "ppl", "propel.old"]);
         assert_eq!(resolve(&env, &exe), custom);
         assert_eq!(resolve(&env, &custom.join("bin/ppl")), custom);
-        assert_eq!(installed_root(&exe, Os::Linux), Some(custom.clone()));
         // PROPEL_HOME still decides.
         let mut set = env.clone();
         set.set("PROPEL_HOME", d.path().join("other"));
         assert_eq!(resolve(&set, &exe), d.path().join("other"));
         // No HOME: the binary's home is enough.
         assert_eq!(resolve(&Env::default(), &exe), custom);
+        // Not this user's (`sudo propel`): the default.
+        #[cfg(unix)]
+        {
+            let other = Probe {
+                euid: Some(crate::testkit::this_uid() + 1),
+                ..probe(&exe)
+            };
+            assert_eq!(Root::resolve(&env, Os::Linux, &other).unwrap().0, default);
+            let anyone = Probe {
+                euid: None,
+                ..probe(&exe)
+            };
+            assert_eq!(Root::resolve(&env, Os::Linux, &anyone).unwrap().0, custom);
+        }
 
-        // propel alone (`cargo install`, a copy): not a Propel home, unless it has a state.
-        let lone = installed(d.path(), "lone", ["propel", "propel"]);
+        // propel alone (`cargo install`): not a Propel home, unless it has a state.
+        let lone = installed(&d.path().join("lone/bin"), &["propel"]);
         assert_eq!(resolve(&env, &lone), default);
         std::fs::write(d.path().join("lone/installed.json"), "{}").unwrap();
         assert_eq!(resolve(&env, &lone), d.path().join("lone"));
+        // Both in a shared directory (/usr/local/bin): not one, unless it has a state.
+        let shared = installed(&d.path().join("usr/bin"), &["propel", "ppl", "git"]);
+        assert_eq!(resolve(&env, &shared), default);
+        std::fs::write(d.path().join("usr/installed.json"), "{}").unwrap();
+        assert_eq!(resolve(&env, &shared), d.path().join("usr"));
         // Not in a `bin` (`cargo run`'s target/debug), another program, nothing there.
-        let debug = d.path().join("target/debug");
-        std::fs::create_dir_all(&debug).unwrap();
-        for n in ["propel", "ppl"] {
-            std::fs::write(debug.join(n), "").unwrap();
-        }
-        assert_eq!(resolve(&env, &debug.join("propel")), default);
-        let other = installed(d.path(), "dev", ["propel-dev", "ppl"]);
+        let debug = installed(&d.path().join("target/debug"), &["propel", "ppl"]);
+        assert_eq!(resolve(&env, &debug), default);
+        let other = installed(&d.path().join("dev/bin"), &["propel-dev", "ppl"]);
         assert_eq!(resolve(&env, &other), default);
         assert_eq!(resolve(&env, &d.path().join("gone/bin/propel")), default);
-        assert_eq!(installed_root(Path::new("/"), Os::Linux), None);
+        assert_eq!(installed_root(Path::new("/"), Os::Linux, None), None);
         // Neither: the default's error.
-        assert!(Root::resolve(&Env::default(), Os::Linux, Some(&lone.with_file_name("x"))).is_err());
+        assert!(Root::resolve(&Env::default(), Os::Linux, &probe(&lone.with_file_name("x"))).is_err());
 
         // Windows' names, as Windows compares them (any case).
-        let exe = installed(d.path(), "win", ["Propel.EXE", "ppl.exe"]);
-        let win = d.path().join("win");
-        assert_eq!(installed_root(&exe, Os::Windows), Some(win.clone()));
-        assert_eq!(installed_root(&exe, Os::Linux), None);
-        let upper = d.path().join("w2/BIN");
-        std::fs::create_dir_all(&upper).unwrap();
-        for n in ["propel.exe", "ppl.exe"] {
-            std::fs::write(upper.join(n), "").unwrap();
-        }
+        let exe = installed(
+            &d.path().join("win/bin"),
+            &["Propel.EXE", "ppl.exe", ".propel.exe.new-1"],
+        );
         assert_eq!(
-            installed_root(&upper.join("propel.exe"), Os::Windows),
+            installed_root(&exe, Os::Windows, None),
+            Some(d.path().join("win"))
+        );
+        assert_eq!(installed_root(&exe, Os::Linux, None), None);
+        let upper = installed(
+            &d.path().join("w2/BIN"),
+            &["propel.exe", "ppl.exe", "ppl.exe.old"],
+        );
+        assert_eq!(
+            installed_root(&upper, Os::Windows, None),
             Some(d.path().join("w2"))
         );
+    }
+
+    #[test]
+    fn propel_bins() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = |name: &str, files: &[&str]| {
+            let b = d.path().join(name);
+            installed(&b, files);
+            is_propel_bin(&b, Os::Linux)
+        };
+        assert!(bin(
+            "a",
+            &["propel", "ppl", ".propel.new", ".ppl.new-x1", "propel.old"]
+        ));
+        assert!(bin("b", &["propel"]));
+        assert!(!bin("c", &["ppl"]), "no propel");
+        assert!(!bin("d", &["propel", "uv"]));
+        assert!(
+            !bin("e", &["propel", "propel.new"]),
+            "not hidden: not an update's"
+        );
+        assert!(!is_propel_bin(&d.path().join("none"), Os::Linux));
+        assert_eq!(front_doors(Os::Macos), ["propel", "ppl"]);
+        assert_eq!(front_doors(Os::Windows), ["propel.exe", "ppl.exe"]);
     }
 
     /// The links the installer makes, and its spellings of `<root>`.
@@ -360,10 +478,9 @@ mod tests {
         let local = home.join(".local/bin");
         std::fs::create_dir_all(&local).unwrap();
         let env = Env::from_pairs([("HOME", home.as_os_str())]);
-        let resolve = |exe: &Path| Root::resolve(&env, Os::Linux, Some(exe)).unwrap().0;
+        let resolve = |exe: &Path| Root::resolve(&env, Os::Linux, &probe(exe)).unwrap().0;
         let custom = d.path().join("custom");
-        std::fs::create_dir_all(custom.join("bin")).unwrap();
-        std::fs::write(custom.join("bin/propel"), "").unwrap();
+        installed(&custom.join("bin"), &["propel"]);
         symlink("propel", custom.join("bin/ppl")).unwrap();
 
         // ~/.local/bin's links, to propel and to ppl (itself a link): the installer's spelling.
@@ -385,12 +502,12 @@ mod tests {
 
         // The default home through a symlinked HOME keeps HOME's spelling.
         let real_home = d.path().join("real-home");
-        let exe = installed(&real_home, ".propel", ["propel", "ppl"]);
+        let exe = installed(&real_home.join(".propel/bin"), &["propel", "ppl"]);
         let alias = d.path().join("alias-home");
         symlink(&real_home, &alias).unwrap();
         let env = Env::from_pairs([("HOME", alias.as_os_str())]);
         assert_eq!(
-            Root::resolve(&env, Os::Linux, Some(&exe)).unwrap().0,
+            Root::resolve(&env, Os::Linux, &probe(&exe)).unwrap().0,
             alias.join(".propel")
         );
     }

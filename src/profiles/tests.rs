@@ -174,6 +174,14 @@ fn fresh_shells() {
         "fish's alone"
     );
 
+    // A directory to make is quoted on its own.
+    e.set("XDG_CONFIG_HOME", home.join("my config"));
+    e.set("SHELL", "/usr/bin/fish");
+    assert_eq!(
+        fresh_shell(&e, bin).unwrap().fix,
+        r#"mkdir -p ~/'my config/fish/conf.d' && echo 'fish_add_path -g "/p/bin"' >> ~/'my config/fish/conf.d/propel.fish'"#
+    );
+
     // bash -l reads .bash_profile, else .bash_login, else .profile.
     let bash = || fresh_shell(&env(home, "/bin/bash"), bin).unwrap();
     assert_eq!(bash().how, "bash -l -c");
@@ -231,22 +239,25 @@ fn strips_only_ours() {
     let line = posix_line(Path::new("/b"));
     // What the installer appended comes out exactly, whatever was there before.
     for before in ["", "a\n", "a\n\n", "a"] {
-        let after = strip(&format!("{before}{}", block(&line)), &ours).unwrap();
-        let want = if before == "a" { "a\n" } else { before };
-        assert_eq!(after, want, "{before:?}");
+        for unmarked in [false, true] {
+            let after = strip(&format!("{before}{}", block(&line)), &ours, unmarked).unwrap();
+            let want = if before == "a" { "a\n" } else { before };
+            assert_eq!(after, want, "{before:?}");
+        }
     }
-    // A bare line (doctor's fix), CRLF, and others kept.
+    // A bare line (doctor's fix) only with `unmarked`; CRLF, and others kept.
     let text = format!(
         "x\r\n{}\r\n{MARKER}\nexport PATH=\"/other:$PATH\"\ny\n",
         plain_line(Path::new("/b"))
     );
     assert_eq!(
-        strip(&text, &ours).unwrap(),
+        strip(&text, &ours, true).unwrap(),
         "x\r\n# Propel\nexport PATH=\"/other:$PATH\"\ny\n"
     );
+    assert_eq!(strip(&text, &ours, false), None);
     // A comment alone, or a line that only contains ours, stays.
-    assert_eq!(strip(&format!("# Propel\n  {line}\n"), &ours), None);
-    assert_eq!(strip("", &ours), None);
+    assert_eq!(strip(&format!("# Propel\n  {line}\n"), &ours, true), None);
+    assert_eq!(strip("", &ours, true), None);
 }
 
 #[cfg(unix)]
@@ -360,6 +371,7 @@ fn what_cant_be_changed_is_kept() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
     let bin = d.path().join("bin");
+    crate::testkit::write_exe(&bin.join("propel"), "");
     let lb = home.join(".local/bin");
     std::fs::create_dir_all(&lb).unwrap();
     std::fs::create_dir_all(home.join(".config/fish/conf.d")).unwrap();
@@ -424,7 +436,7 @@ fn reads_fish_user_paths() {
 
 /// `fish_variables` with `entries` as `fish_user_paths`, as fish writes it.
 #[cfg(unix)]
-fn fish_variables(entries: &[&str]) -> String {
+fn fish_variables(entries: &[impl AsRef<str>]) -> String {
     let enc = |p: &str| {
         p.chars()
             .map(|c| match c {
@@ -433,7 +445,7 @@ fn fish_variables(entries: &[&str]) -> String {
             })
             .collect::<String>()
     };
-    let v: Vec<String> = entries.iter().map(|e| enc(e)).collect();
+    let v: Vec<String> = entries.iter().map(|e| enc(e.as_ref())).collect();
     format!(
         "# VERSION: 3.0\nSETUVAR fish_greeting:hi\nSETUVAR --path fish_user_paths:{}\n",
         v.join("\\x1e")
@@ -448,7 +460,7 @@ fn removes_fish_universal_paths() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
     let bin = d.path().join("root/bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    crate::testkit::write_exe(&bin.join("propel"), "");
     let alias = d.path().join("alias");
     std::os::unix::fs::symlink(d.path().join("root"), &alias).unwrap();
     let alias_bin = alias.join("bin").display().to_string();
@@ -468,7 +480,7 @@ fn removes_fish_universal_paths() {
     e.set("XDG_CONFIG_HOME", &xdg);
     // fish: erases what it is given, as `set -U -e` would.
     let runner = Arc::new(FakeRunner::default());
-    let files = [xvars.clone()];
+    let f = xvars.clone();
     runner.on(
         |c| c.program == Path::new("/usr/bin/fish"),
         move |c| {
@@ -476,15 +488,12 @@ fn removes_fish_universal_paths() {
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
-            for f in &files {
-                let text = std::fs::read_to_string(f).unwrap();
-                let left: Vec<String> = fish_user_paths(&text)
-                    .into_iter()
-                    .filter(|p| !gone.contains(p))
-                    .collect();
-                let left: Vec<&str> = left.iter().map(String::as_str).collect();
-                std::fs::write(f, fish_variables(&left)).unwrap();
-            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            let left: Vec<String> = fish_user_paths(&text)
+                .into_iter()
+                .filter(|p| !gone.contains(p))
+                .collect();
+            std::fs::write(&f, fish_variables(&left)).unwrap();
             crate::process::Output::ok("")
         },
     );
@@ -529,12 +538,11 @@ fn removes_fish_universal_paths() {
     let mut e = env(&home, "/bin/zsh");
     let r = rm(&e, &bin);
     assert!(r.profiles.is_empty(), "{r:?}");
-    assert_eq!(
-        r.kept,
-        [format!(
-            "fish's universal fish_user_paths still has {bin_s}; in fish, run: set -U -e fish_user_paths[(contains -i -- {} $fish_user_paths)]",
-            quote(&bin_s)
-        )]
+    assert_eq!(r.kept.len(), 1, "{r:?}");
+    assert!(r.kept[0].contains(&format!("still has {bin_s}")), "{r:?}");
+    assert!(
+        r.kept[0].ends_with(&format!("fish -c '{FISH_ERASE}' {}", quote(&bin_s))),
+        "the script that erases it: {r:?}"
     );
     let path = d.path().join("path");
     std::fs::create_dir_all(&path).unwrap();
@@ -549,4 +557,36 @@ fn removes_fish_universal_paths() {
     let runner = Arc::new(FakeRunner::default());
     let _ = remove(&e, &runner, &bin);
     assert_eq!(runner.calls()[0].program, path.join("fish"));
+}
+
+/// A `<bin>` shared with other programs (`PROPEL_HOME=~/.local`): only what the installer marked
+/// comes out; a bare line and fish's entry may be the user's own.
+#[cfg(unix)]
+#[test]
+fn a_shared_bin_keeps_its_other_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let bin = home.join(".local/bin");
+    crate::testkit::write_exe(&bin.join("propel"), "");
+    crate::testkit::write_exe(&bin.join("uv"), "");
+    let bare = plain_line(&bin);
+    std::fs::write(
+        home.join(".zshenv"),
+        format!("{bare}\n{}", block(&posix_line(&bin))),
+    )
+    .unwrap();
+    let vars = home.join(".config/fish/fish_variables");
+    std::fs::create_dir_all(vars.parent().unwrap()).unwrap();
+    let fish_vars = fish_variables(&[bin.display().to_string()]);
+    std::fs::write(&vars, &fish_vars).unwrap();
+    let runner = Arc::new(FakeRunner::default());
+    let r = remove(&env(&home, "/usr/bin/fish"), &runner, &bin);
+    assert_eq!(r.profiles, [home.join(".zshenv")], "{r:?}");
+    assert!(r.kept.is_empty(), "{r:?}");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".zshenv")).unwrap(),
+        format!("{bare}\n")
+    );
+    assert_eq!(std::fs::read_to_string(&vars).unwrap(), fish_vars);
+    assert!(runner.calls().is_empty());
 }

@@ -15,8 +15,9 @@ Module docs (`//!` at the top of each `src/` file) are the reference; this is th
 ```
 
 A `PROPEL_HOME` given to the installer lasts without being set again: `propel` recognises the
-home it is installed in (`<root>/bin` holding `propel` and `ppl`, or an `installed.json`) through
-its links (paths.rs), and on macOS and Windows hands it to the engine, whose home it is too.
+home it is installed in through its links (paths.rs: this user's, with an `installed.json` or a
+`bin/` of only `propel` and `ppl`), and on macOS and Windows hands it to the engine, whose home it
+is too.
 
 ## Dispatch
 

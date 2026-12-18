@@ -11,8 +11,9 @@
 //!   bash `~/.bashrc` (non-interactive bash reads no file at all); fish its own
 //!   `conf.d/propel.fish` in its configuration directory (`$XDG_CONFIG_HOME/fish`, else
 //!   `~/.config/fish`) with [`fish_line`] (`-g`: fish's default universal variable would outlive
-//!   the file). Earlier installers, and `propel doctor`'s fixes, write [`plain_line`] (fish: the
-//!   unscoped `fish_add_path`, always under `~/.config/fish`): the same entry.
+//!   the file). Earlier installers wrote [`plain_line`] (fish: the unscoped `fish_add_path`,
+//!   always under `~/.config/fish`), as `propel doctor`'s fixes do for POSIX shells: the same
+//!   entry.
 //! - **fish's universal `fish_user_paths`.** Where that unscoped `fish_add_path` put `<bin>`; it
 //!   stays in fish's `fish_variables` file after the line is gone.
 //! - **Links.** `~/.local/bin/propel` and `ppl`, symlinks to `<bin>/propel` and `<bin>/ppl`, when
@@ -21,17 +22,20 @@
 //!
 //! [`remove`] takes out exactly those: a line of one of those shapes whose directory is `<bin>`
 //! (the same path however spelled: `install.sh` joins strings, `propel` resolves paths; or the
-//! same directory once symlinks are resolved), with the [`MARKER`] and blank line the installer
-//! put before it; `<bin>` from `fish_user_paths` (read from `fish_variables`, erased by fish
-//! itself, `fish -c 'set -U -e …'`, so running fish sessions see it go; then read again, and
-//! what is left said with the command that erases it); and a link to `<bin>`'s namesake.
-//! Anything else stays: other lines and entries, other files in `~/.local/bin`, and a profile
-//! left empty (an empty `~/.bash_profile` still decides what `bash -l` reads), but for fish's
-//! file, which is Propel's own. A profile that is a symlink (dotfiles) is rewritten where it
-//! points, keeping its permissions. It knows the `ZDOTDIR` and `XDG_CONFIG_HOME` of the shell it
-//! runs in, not the installer's, and looks for fish's file in `~/.config/fish` too.
+//! same directory once symlinks are resolved) after the installer's [`MARKER`], with the marker
+//! and the blank line before it; and a link to `<bin>`'s namesake. When `<bin>` is Propel's own
+//! directory (`paths::is_propel_bin`; not a shared one like `~/.local/bin`, whose entries are
+//! its other users' too), also such a line without the marker (`propel doctor`'s fixes) and
+//! `<bin>` in `fish_user_paths`: read from `fish_variables`, erased by fish itself (`fish -c`,
+//! with a config's global `fish_user_paths` set aside), so running fish sessions see it go, then
+//! read again, and what is left said with the command that erases it. Anything else stays:
+//! other lines and entries, other files in `~/.local/bin`, and a profile left empty (an empty
+//! `~/.bash_profile` still decides what `bash -l` reads), but for fish's file, which is
+//! Propel's own. A profile that is a symlink (dotfiles) is rewritten where it points, keeping its
+//! permissions. It knows the `ZDOTDIR` and `XDG_CONFIG_HOME` of the shell it runs in, not the
+//! installer's, and looks for fish's file in `~/.config/fish` too.
 
-use crate::ctx::Env;
+use crate::ctx::{Env, Os};
 use crate::error::Result;
 use crate::fsx;
 use crate::process::{Cmd, Runner};
@@ -83,11 +87,6 @@ fn line_dir(line: &str) -> Option<&str> {
         .find_map(|h| line.strip_prefix(h)?.strip_suffix('"'))
 }
 
-/// Whether a profile line or a link target names `bin` (`real`: `bin` with symlinks resolved).
-fn names(p: &Path, bin: &Path, real: Option<&Path>) -> bool {
-    p == bin || real.is_some_and(|r| std::fs::canonicalize(p).is_ok_and(|c| c == r))
-}
-
 /// Whether `install.sh` can write `bin` into a profile line: none of `"`, `$`, `` ` ``, `\`.
 pub fn line_safe(bin: &Path) -> bool {
     !bin.to_string_lossy().contains(['"', '$', '`', '\\'])
@@ -137,18 +136,20 @@ pub fn fresh_shell(env: &Env, bin: &Path) -> Option<FreshShell> {
         "sh" | "dash" | "ksh" => (&["-l", "-c"], home.join(".profile"), plain_line(bin)),
         _ => return None,
     };
-    let shown = match file.strip_prefix(&home) {
+    let shown = |p: &Path| match p.strip_prefix(&home) {
         Ok(rel) => format!("~/{}", quote(&rel.to_string_lossy())),
-        Err(_) => quote(&file.to_string_lossy()),
+        Err(_) => quote(&p.to_string_lossy()),
     };
     let fix = if !line_safe(bin) {
-        format!("add {} to PATH in {shown}, quoting it by hand", bin.display())
+        format!(
+            "add {} to PATH in {}, quoting it by hand",
+            bin.display(),
+            shown(&file)
+        )
     } else {
-        let mut fix = format!("echo {} >> {shown}", quote(&line));
-        if let Some((dir, _)) = shown.rsplit_once('/')
-            && file.parent().is_some_and(|d| d != home && !d.is_dir())
-        {
-            fix = format!("mkdir -p {dir} && {fix}");
+        let mut fix = format!("echo {} >> {}", quote(&line), shown(&file));
+        if let Some(dir) = file.parent().filter(|d| *d != home && !d.is_dir()) {
+            fix = format!("mkdir -p {} && {fix}", shown(dir));
         }
         fix
     };
@@ -269,35 +270,36 @@ pub fn remove(env: &Env, runner: &dyn Runner, bin: &Path) -> Removed {
         return r;
     };
     let real = std::fs::canonicalize(bin).ok();
-    let is_bin = |d: &str| names(Path::new(d), bin, real.as_deref());
+    let is_bin = |d: &str| fsx::same_path(Path::new(d), bin, real.as_deref());
     let ours = |l: &str| line_dir(l).is_some_and(is_bin);
+    // An entry without the installer's marker may be the user's own for a shared directory.
+    let own_bin = crate::paths::is_propel_bin(bin, Os::Linux);
     for p in profiles(env, &home) {
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
-        let Some(rest) = strip(&text, &ours) else {
+        let own = p.ends_with(FISH_CONF);
+        let Some(rest) = strip(&text, &ours, own || own_bin) else {
             continue;
         };
-        match rewrite(&p, &rest, p.ends_with(FISH_CONF)) {
+        match rewrite(&p, &rest, own) {
             Ok(()) => r.profiles.push(p),
             Err(e) => r.kept.push(e.message),
         }
     }
     // After fish's file: with an earlier installer's line still there, fish would add it back.
-    match remove_fish_path(env, runner, &fish_dir(env, &home), &is_bin) {
-        Some(Ok(vars)) => r.profiles.push(vars),
-        Some(Err(left)) => r.kept.push(left),
-        None => {}
+    if own_bin {
+        remove_fish_path(env, runner, &fish_dir(env, &home), &is_bin, &mut r);
     }
     let dir = home.join(".local/bin");
-    if names(&dir, bin, real.as_deref()) {
+    if fsx::same_path(&dir, bin, real.as_deref()) {
         return r;
     }
     for n in ["propel", "ppl"] {
         let link = dir.join(n);
         let target = bin.join(n);
         let real = std::fs::canonicalize(&target).ok();
-        if std::fs::read_link(&link).is_ok_and(|t| names(&t, &target, real.as_deref())) {
+        if std::fs::read_link(&link).is_ok_and(|t| fsx::same_path(&t, &target, real.as_deref())) {
             match fsx::remove_all(&link) {
                 Ok(()) => r.links.push(link),
                 Err(e) => r.kept.push(e.message),
@@ -312,18 +314,21 @@ pub fn remove(env: &Env, runner: &dyn Runner, bin: &Path) -> Removed {
 /// which outlives the line that added it.
 const FISH_VARIABLES: &str = "fish_variables";
 
-/// Erases each argument from the universal `fish_user_paths`, once per time it is given.
-const FISH_ERASE: &str = "for p in $argv; if contains -- $p $fish_user_paths; set -U -e fish_user_paths[(contains -i -- $p $fish_user_paths)]; end; end";
+/// Erases each argument from the universal `fish_user_paths`, once per time it is given. The
+/// global one a config may set first (`fish_add_path -g`, `set -g fish_user_paths … $fish_user_paths`)
+/// goes first, so the indexes are the universal list's.
+const FISH_ERASE: &str = "set -e -g fish_user_paths; for p in $argv; if contains -- $p $fish_user_paths; set -U -e fish_user_paths[(contains -i -- $p $fish_user_paths)]; end; end";
 
 /// Has fish erase the entries `ours` picks from its universal `fish_user_paths`, kept in `dir`
-/// (its configuration directory): `None` when there are none, else the file they came out of or
-/// why one is left.
+/// (its configuration directory), then reads the file again: in `r.profiles` when they are
+/// gone, else in `r.kept` with the command that erases them.
 fn remove_fish_path(
     env: &Env,
     runner: &dyn Runner,
     dir: &Path,
     ours: &dyn Fn(&str) -> bool,
-) -> Option<std::result::Result<PathBuf, String>> {
+    r: &mut Removed,
+) {
     let vars = dir.join(FISH_VARIABLES);
     let found = || {
         let text = std::fs::read_to_string(&vars).unwrap_or_default();
@@ -333,7 +338,7 @@ fn remove_fish_path(
     };
     let entries = found();
     if entries.is_empty() {
-        return None;
+        return;
     }
     if let Some(fish) = find_fish(env) {
         // The fish whose file this is: HOME and XDG_CONFIG_HOME as read here.
@@ -346,13 +351,13 @@ fn remove_fish_path(
         // Whatever fish answers, the file says what it did.
         let _ = runner.run(&cmd, &mut |_| {});
     }
-    Some(match found().first() {
-        None => Ok(vars),
-        Some(left) => Err(format!(
-            "fish's universal fish_user_paths still has {left}; in fish, run: set -U -e fish_user_paths[(contains -i -- {} $fish_user_paths)]",
+    match found().first() {
+        None => r.profiles.push(vars),
+        Some(left) => r.kept.push(format!(
+            "fish's universal fish_user_paths still has {left}; remove it with: fish -c '{FISH_ERASE}' {}",
             quote(left)
         )),
-    })
+    }
 }
 
 /// fish: `$SHELL` when it is fish, else the first `fish` on `PATH`.
@@ -374,10 +379,10 @@ fn find_fish(env: &Env) -> Option<PathBuf> {
 /// `\x1e`. Nothing when it has none, or one fish didn't write.
 fn fish_user_paths(text: &str) -> Vec<String> {
     let value = text.lines().find_map(|l| {
-        let mut words = l.split(' ');
-        (words.next() == Some("SETUVAR"))
-            .then(|| words.next_back()?.strip_prefix("fish_user_paths:"))
-            .flatten()
+        l.strip_prefix("SETUVAR ")?
+            .rsplit(' ')
+            .next()?
+            .strip_prefix("fish_user_paths:")
     });
     value
         .and_then(fish_unescape)
@@ -413,18 +418,19 @@ fn fish_unescape(v: &str) -> Option<String> {
     Some(out)
 }
 
-/// `text` without the lines `ours` picks (and the [`MARKER`] and blank line before one); `None`
-/// when it has none.
-fn strip(text: &str, ours: &dyn Fn(&str) -> bool) -> Option<String> {
+/// `text` without the lines `ours` picks after a [`MARKER`] (with the marker and the blank line
+/// before it), and with `unmarked`, those without one too; `None` when it has none.
+fn strip(text: &str, ours: &dyn Fn(&str) -> bool, unmarked: bool) -> Option<String> {
     let mut out: Vec<&str> = Vec::new();
     let mut changed = false;
     for l in text.split_inclusive('\n') {
-        if !ours(bare(l)) {
+        let marked = out.last().is_some_and(|p| bare(p) == MARKER);
+        if !ours(bare(l)) || !(marked || unmarked) {
             out.push(l);
             continue;
         }
         changed = true;
-        if out.last().is_some_and(|p| bare(p) == MARKER) {
+        if marked {
             out.pop();
             if out.last().is_some_and(|p| bare(p).is_empty()) {
                 out.pop();

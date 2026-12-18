@@ -59,11 +59,19 @@ mod sh {
         c
     }
 
-    /// `propel uninstall --all --yes` as a shell in `home` runs it.
-    fn uninstall_in(t: &TestEnv, home: &Path) -> (i32, String, String) {
+    /// The installed `propel` as a shell in `home` runs it.
+    fn propel_in(t: &TestEnv, home: &Path) -> Command {
         let mut c = Command::new(t.root().bin().join("propel"));
         clean_env(t, &mut c);
-        run(c.env("HOME", home), &["uninstall", "--all", "--yes"])
+        c.env("HOME", home);
+        c
+    }
+
+    const UNINSTALL: &[&str] = &["uninstall", "--all", "--yes"];
+
+    /// `propel uninstall --all --yes` as a shell in `home` runs it.
+    fn uninstall_in(t: &TestEnv, home: &Path) -> (i32, String, String) {
+        run(&mut propel_in(t, home), UNINSTALL)
     }
 
     fn read(p: &Path) -> String {
@@ -210,12 +218,7 @@ mod sh {
         assert_eq!(files(&zdot), [".zshenv", ".zshrc"]);
         assert_eq!(read(&zdot.join(".zshenv")), block(&t));
         // Out again, with the user's own lines kept; emptied profiles stay.
-        let mut c = Command::new(t.root().bin().join("propel"));
-        clean_env(&t, &mut c);
-        let (code, out, err) = run(
-            c.env("HOME", &h).env("ZDOTDIR", &zdot),
-            &["uninstall", "--all", "--yes"],
-        );
+        let (code, out, err) = run(propel_in(&t, &h).env("ZDOTDIR", &zdot), UNINSTALL);
         assert_eq!(code, 0, "{out}{err}");
         assert_eq!(read(&h.join(".zshrc")), "setopt x\n");
         for f in [
@@ -271,12 +274,7 @@ mod sh {
         assert_eq!(code, 0, "{err}");
         assert_eq!(files(&h), [".profile", "xdg/fish/conf.d/propel.fish"]);
         assert!(err.contains("~/xdg/fish/conf.d/propel.fish"), "{err}");
-        let mut c = Command::new(t.root().bin().join("propel"));
-        clean_env(&t, &mut c);
-        let (code, out, err) = run(
-            c.env("HOME", &h).env("XDG_CONFIG_HOME", &xdg),
-            &["uninstall", "--all", "--yes"],
-        );
+        let (code, out, err) = run(propel_in(&t, &h).env("XDG_CONFIG_HOME", &xdg), UNINSTALL);
         assert_eq!(code, 0, "{out}{err}");
         assert_eq!(files(&h), [".profile"]);
 
@@ -461,10 +459,7 @@ mod sh {
             std::fs::read(env!("CARGO_BIN_EXE_propel")).unwrap()
         );
 
-        let (code, out, err) = run(
-            &mut new_shell(&local.join("propel")),
-            &["uninstall", "--all", "--yes"],
-        );
+        let (code, out, err) = run(&mut new_shell(&local.join("propel")), UNINSTALL);
         assert_eq!(code, 0, "{out}{err}");
         for f in [".profile", ".bashrc"] {
             assert_eq!(read(&h.join(f)), "", "{f}");
@@ -505,9 +500,7 @@ mod sh {
             assert_eq!(code, 0, "{shell}: {err}");
             assert_eq!(finds(), ours, "{shell}");
 
-            let mut c = Command::new(&propel);
-            clean_env(&t, &mut c);
-            let (_, out, err) = run(c.env("HOME", &home).env("SHELL", shell), &["doctor", "--json"]);
+            let (_, out, err) = run(propel_in(&t, &home).env("SHELL", shell), &["doctor", "--json"]);
             let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
             let row = v["checks"]
                 .as_array()
