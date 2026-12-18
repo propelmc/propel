@@ -87,6 +87,15 @@ fn warnings_and_failures() {
     let o = t.run(&["doctor"]);
     assert_eq!(o.code, 0, "a warning isn't a failure");
     assert!(o.out.contains("⚠  PATH"), "{}", o.out);
+    // <root>/bin spelled through a symlink on PATH is on it.
+    #[cfg(unix)]
+    {
+        let alias = t.dir.path().join("alias");
+        std::os::unix::fs::symlink(t.root().path(), &alias).unwrap();
+        let path = std::env::join_paths([t.dir.path().join("gone"), alias.join("bin")]).unwrap();
+        t.env.set("PATH", path);
+        assert_eq!(find(&rows(&t, &[]), "platform", "path")["status"], "pass");
+    }
 
     let t = healthy();
     t.runner.on_engine("connect", |_| {

@@ -1,10 +1,11 @@
 //! `propel doctor [--json]` (spec §3.4): one check list over three layers. Exit 0 when nothing
 //! fails (warnings included), 1 when a check fails.
 //!
-//! 1. **Platform:** `installed.json` reads; `<root>/bin` is on `PATH`; on Unix with
-//!    `<root>/bin/propel` there, a new non-interactive `$SHELL` finds this `propel`
-//!    (`profiles::fresh_shell`: `zsh -c`, `fish -c`, or `-l -c` for bash, sh, dash and ksh, with a
-//!    minimal environment and the system PATH; no row for another shell or without `SHELL`), else
+//! 1. **Platform:** `installed.json` reads; `<root>/bin` is on `PATH` (however spelled: symlinks
+//!    resolved); on Unix with `<root>/bin/propel` there (a custom home too: paths.rs), a new
+//!    non-interactive `$SHELL` finds this `propel` (`profiles::fresh_shell`: `zsh -c`, `fish -c`
+//!    (with `XDG_CONFIG_HOME`), or `-l -c` for bash, sh, dash and ksh, with a minimal environment
+//!    and the system PATH; no row for another shell or without `SHELL`), else
 //!    a warning with the line for the file that shell reads (also when it finds another `propel`
 //!    first, doesn't answer within 5 s or can't start); the active engine satisfies every
 //!    module's `(api, min)`; `PROPEL_ENGINE` and the `PROPEL_MODULE_*` overrides dispatch honors
@@ -140,10 +141,12 @@ fn platform(r: &Run, state: &Result<Installed>) -> Vec<Row> {
     };
     let bin = ctx.root.bin();
     if bin.is_dir() {
-        let on_path = ctx
-            .env
-            .get("PATH")
-            .is_some_and(|p| std::env::split_paths(p).any(|d| d == bin));
+        // However PATH spells it: `<root>` found from this `propel` is spelled as its link was.
+        let real = std::fs::canonicalize(&bin).ok();
+        let on_path = ctx.env.get("PATH").is_some_and(|p| {
+            std::env::split_paths(p)
+                .any(|d| d == bin || real.is_some() && std::fs::canonicalize(&d).ok() == real)
+        });
         rows.push(if on_path {
             row(
                 "platform",

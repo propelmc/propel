@@ -21,8 +21,10 @@
 //! empty (a `PROPEL_HOME` shared with other tools keeps their files). On Windows the running
 //! `propel.exe` can't be deleted: it is left, and said so. On Unix it first takes out the PATH
 //! entries `install.sh` made, and only those (`profiles::remove`: the profile lines for
-//! `<root>/bin`, the links to it in `~/.local/bin`); one that can't be is a warning and goes in
-//! `kept`. On Windows `<root>\bin` stays on the user's `Path`, and the output says so.
+//! `<root>/bin`, its entry in fish's universal `fish_user_paths`, the links to it in
+//! `~/.local/bin`); one that can't be is a warning and goes in `kept`. `<root>` is the home this
+//! `propel` is installed in when `PROPEL_HOME` isn't set (paths.rs), so a custom one's entries
+//! come out from any shell. On Windows `<root>\bin` stays on the user's `Path`, and the output says so.
 //!
 //! `--json` prints `{"schema": "propel.uninstall/v1", "modules", "runtime", "all", "profiles",
 //! "links", "kept"}`: `profiles` and `links` are what came off PATH.
@@ -116,7 +118,7 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
     let mut path = if windows {
         Removed::default()
     } else {
-        profiles::remove(&ctx.env, &bin)
+        profiles::remove(&ctx.env, ctx.runner.as_ref(), &bin)
     };
     for p in [root.installed_json(), root.staging()] {
         if let Err(e) = fsx::remove_all(&p) {

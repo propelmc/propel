@@ -9,9 +9,12 @@
 //!   `$SHELL`: zsh `~/.zshenv` (read by every zsh, `zsh -c` included) and, with `ZDOTDIR` set,
 //!   `$ZDOTDIR/.zshenv` (which a zsh that inherits it reads instead), and `${ZDOTDIR:-~}/.zshrc`;
 //!   bash `~/.bashrc` (non-interactive bash reads no file at all); fish its own
-//!   `~/.config/fish/conf.d/propel.fish` with [`fish_line`] (`-g`: fish's default universal
-//!   variable would outlive the file). Earlier installers, and `propel doctor`'s fixes, write
-//!   [`plain_line`] (fish: the unscoped `fish_add_path`): the same entry.
+//!   `conf.d/propel.fish` in its configuration directory (`$XDG_CONFIG_HOME/fish`, else
+//!   `~/.config/fish`) with [`fish_line`] (`-g`: fish's default universal variable would outlive
+//!   the file). Earlier installers, and `propel doctor`'s fixes, write [`plain_line`] (fish: the
+//!   unscoped `fish_add_path`, always under `~/.config/fish`): the same entry.
+//! - **fish's universal `fish_user_paths`.** Where that unscoped `fish_add_path` put `<bin>`; it
+//!   stays in fish's `fish_variables` file after the line is gone.
 //! - **Links.** `~/.local/bin/propel` and `ppl`, symlinks to `<bin>/propel` and `<bin>/ppl`, when
 //!   that directory existed or was on PATH: wherever it is on the session's PATH, a program that
 //!   reads no profile at all finds them too. A file of another's there is never replaced.
@@ -19,16 +22,19 @@
 //! [`remove`] takes out exactly those: a line of one of those shapes whose directory is `<bin>`
 //! (the same path however spelled: `install.sh` joins strings, `propel` resolves paths; or the
 //! same directory once symlinks are resolved), with the [`MARKER`] and blank line the installer
-//! put before it, and a link to `<bin>`'s namesake. Anything else stays: other lines, other
-//! files in `~/.local/bin`, and a profile left empty (an empty `~/.bash_profile` still decides
-//! what `bash -l` reads), but for fish's file, which is Propel's own. A profile that is a symlink
-//! (dotfiles) is rewritten where it points, keeping its permissions. It knows the `ZDOTDIR` of
-//! the shell it runs in, not the installer's.
+//! put before it; `<bin>` from `fish_user_paths` (read from `fish_variables`, erased by fish
+//! itself, `fish -c 'set -U -e …'`, so running fish sessions see it go; then read again, and
+//! what is left said with the command that erases it); and a link to `<bin>`'s namesake.
+//! Anything else stays: other lines and entries, other files in `~/.local/bin`, and a profile
+//! left empty (an empty `~/.bash_profile` still decides what `bash -l` reads), but for fish's
+//! file, which is Propel's own. A profile that is a symlink (dotfiles) is rewritten where it
+//! points, keeping its permissions. It knows the `ZDOTDIR` and `XDG_CONFIG_HOME` of the shell it
+//! runs in, not the installer's, and looks for fish's file in `~/.config/fish` too.
 
 use crate::ctx::Env;
 use crate::error::Result;
 use crate::fsx;
-use crate::process::Cmd;
+use crate::process::{Cmd, Runner};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -95,7 +101,7 @@ fn home(env: &Env) -> Option<PathBuf> {
 /// the directories every Linux has.
 pub const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-/// How long the new shell may take to answer.
+/// How long a new shell (doctor's, or fish erasing an entry) may take.
 pub const FRESH_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `$SHELL` started as a script or a coding agent starts it, asked for `propel`.
@@ -104,7 +110,7 @@ pub struct FreshShell {
     /// `zsh -c`, for messages.
     pub how: String,
     /// `<shell> [-l] -c 'command -v propel'` with only HOME, USER, LOGNAME, SHELL, TMPDIR,
-    /// ZDOTDIR (zsh) and [`SYSTEM_PATH`].
+    /// ZDOTDIR (zsh), XDG_CONFIG_HOME (fish, when absolute) and [`SYSTEM_PATH`].
     pub cmd: Cmd,
     /// What puts `<bin>` on that shell's PATH: a command appending the line to the file it reads.
     pub fix: String,
@@ -126,11 +132,7 @@ pub fn fresh_shell(env: &Env, bin: &Path) -> Option<FreshShell> {
             zdotdir.as_deref().unwrap_or(&home).join(".zshenv"),
             plain_line(bin),
         ),
-        "fish" => (
-            &["-c"],
-            home.join(".config/fish/conf.d/propel.fish"),
-            fish_line(bin),
-        ),
+        "fish" => (&["-c"], fish_dir(env, &home).join(FISH_CONF), fish_line(bin)),
         "bash" => (&["-l", "-c"], home.join(bash_login_file(&home)), plain_line(bin)),
         "sh" | "dash" | "ksh" => (&["-l", "-c"], home.join(".profile"), plain_line(bin)),
         _ => return None,
@@ -163,6 +165,9 @@ pub fn fresh_shell(env: &Env, bin: &Path) -> Option<FreshShell> {
     }
     if let Some(z) = zdotdir {
         cmd = cmd.env("ZDOTDIR", Some(z.into_os_string()));
+    }
+    if let Some(x) = xdg_config(env).filter(|_| name == "fish") {
+        cmd = cmd.env("XDG_CONFIG_HOME", Some(x.into_os_string()));
     }
     Some(FreshShell {
         how: format!("{name} {}", flags.join(" ")),
@@ -202,7 +207,33 @@ pub struct Removed {
     pub kept: Vec<String>,
 }
 
-const FISH_FILE: &str = ".config/fish/conf.d/propel.fish";
+/// fish's file, Propel's own, in fish's configuration directory.
+const FISH_CONF: &str = "conf.d/propel.fish";
+
+/// `$XDG_CONFIG_HOME`, when it is an absolute path (the XDG spec ignores a relative one).
+fn xdg_config(env: &Env) -> Option<PathBuf> {
+    env.str("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// fish's configuration directory: `$XDG_CONFIG_HOME/fish`, else `~/.config/fish`.
+fn fish_dir(env: &Env, home: &Path) -> PathBuf {
+    xdg_config(env)
+        .unwrap_or_else(|| home.join(".config"))
+        .join("fish")
+}
+
+/// fish's configuration directories, `~/.config/fish` (where installers before
+/// `$XDG_CONFIG_HOME` was heeded wrote) first.
+fn fish_dirs(env: &Env, home: &Path) -> Vec<PathBuf> {
+    let mut v = vec![home.join(".config/fish")];
+    let xdg = fish_dir(env, home);
+    if !v.contains(&xdg) {
+        v.push(xdg);
+    }
+    v
+}
 
 /// Every file `install.sh` may have written a line to, whatever the shell was.
 fn profiles(env: &Env, home: &Path) -> Vec<PathBuf> {
@@ -213,7 +244,6 @@ fn profiles(env: &Env, home: &Path) -> Vec<PathBuf> {
         ".bashrc",
         ".zshenv",
         ".zshrc",
-        FISH_FILE,
     ]
     .iter()
     .map(|f| home.join(f))
@@ -226,18 +256,21 @@ fn profiles(env: &Env, home: &Path) -> Vec<PathBuf> {
             }
         }
     }
+    v.extend(fish_dirs(env, home).iter().map(|d| d.join(FISH_CONF)));
     v
 }
 
-/// Takes `<bin>`'s PATH entries out of the shell profiles and `~/.local/bin`. Run it while `<bin>`
-/// is still there: a line spelling it through a symlink is recognised by resolving both.
-pub fn remove(env: &Env, bin: &Path) -> Removed {
+/// Takes `<bin>`'s PATH entries out of the shell profiles, fish's universal variables and
+/// `~/.local/bin`. Run it while `<bin>` is still there: an entry spelling it through a symlink is
+/// recognised by resolving both. `runner` runs fish.
+pub fn remove(env: &Env, runner: &dyn Runner, bin: &Path) -> Removed {
     let mut r = Removed::default();
     let Some(home) = home(env) else {
         return r;
     };
     let real = std::fs::canonicalize(bin).ok();
-    let ours = |l: &str| line_dir(l).is_some_and(|d| names(Path::new(d), bin, real.as_deref()));
+    let is_bin = |d: &str| names(Path::new(d), bin, real.as_deref());
+    let ours = |l: &str| line_dir(l).is_some_and(is_bin);
     for p in profiles(env, &home) {
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
@@ -245,10 +278,16 @@ pub fn remove(env: &Env, bin: &Path) -> Removed {
         let Some(rest) = strip(&text, &ours) else {
             continue;
         };
-        match rewrite(&p, &rest, p == home.join(FISH_FILE)) {
+        match rewrite(&p, &rest, p.ends_with(FISH_CONF)) {
             Ok(()) => r.profiles.push(p),
             Err(e) => r.kept.push(e.message),
         }
+    }
+    // After fish's file: with an earlier installer's line still there, fish would add it back.
+    match remove_fish_path(env, runner, &fish_dir(env, &home), &is_bin) {
+        Some(Ok(vars)) => r.profiles.push(vars),
+        Some(Err(left)) => r.kept.push(left),
+        None => {}
     }
     let dir = home.join(".local/bin");
     if names(&dir, bin, real.as_deref()) {
@@ -266,6 +305,112 @@ pub fn remove(env: &Env, bin: &Path) -> Removed {
         }
     }
     r
+}
+
+/// fish's universal variables file, in its configuration directory. fish 3.2's `fish_add_path`,
+/// which earlier installers ran unscoped, put `<bin>` in its universal `fish_user_paths`,
+/// which outlives the line that added it.
+const FISH_VARIABLES: &str = "fish_variables";
+
+/// Erases each argument from the universal `fish_user_paths`, once per time it is given.
+const FISH_ERASE: &str = "for p in $argv; if contains -- $p $fish_user_paths; set -U -e fish_user_paths[(contains -i -- $p $fish_user_paths)]; end; end";
+
+/// Has fish erase the entries `ours` picks from its universal `fish_user_paths`, kept in `dir`
+/// (its configuration directory): `None` when there are none, else the file they came out of or
+/// why one is left.
+fn remove_fish_path(
+    env: &Env,
+    runner: &dyn Runner,
+    dir: &Path,
+    ours: &dyn Fn(&str) -> bool,
+) -> Option<std::result::Result<PathBuf, String>> {
+    let vars = dir.join(FISH_VARIABLES);
+    let found = || {
+        let text = std::fs::read_to_string(&vars).unwrap_or_default();
+        let mut v = fish_user_paths(&text);
+        v.retain(|p| ours(p));
+        v
+    };
+    let entries = found();
+    if entries.is_empty() {
+        return None;
+    }
+    if let Some(fish) = find_fish(env) {
+        // The fish whose file this is: HOME and XDG_CONFIG_HOME as read here.
+        let cmd = Cmd::new(fish)
+            .timeout(FRESH_SHELL_TIMEOUT)
+            .args(["-c", FISH_ERASE])
+            .args(&entries)
+            .env("HOME", env.get("HOME").map(Into::into))
+            .env("XDG_CONFIG_HOME", xdg_config(env).map(Into::into));
+        // Whatever fish answers, the file says what it did.
+        let _ = runner.run(&cmd, &mut |_| {});
+    }
+    Some(match found().first() {
+        None => Ok(vars),
+        Some(left) => Err(format!(
+            "fish's universal fish_user_paths still has {left}; in fish, run: set -U -e fish_user_paths[(contains -i -- {} $fish_user_paths)]",
+            quote(left)
+        )),
+    })
+}
+
+/// fish: `$SHELL` when it is fish, else the first `fish` on `PATH`.
+fn find_fish(env: &Env) -> Option<PathBuf> {
+    if let Some(s) = env.str("SHELL").map(Path::new)
+        && s.is_absolute()
+        && s.file_name().is_some_and(|n| n == "fish")
+    {
+        return Some(s.to_path_buf());
+    }
+    crate::dispatch::search_dirs(env.get("PATH")?)
+        .map(|d| d.join("fish"))
+        .find(|p| fsx::is_executable(p))
+}
+
+/// The entries of `fish_user_paths` in `text`, a `fish_variables` file: its `SETUVAR [--flags]
+/// fish_user_paths:VALUE` line, whose VALUE fish writes with every character but ASCII letters,
+/// digits, `/` and `_` escaped (`\xHH`, `\uHHHH`, `\UHHHHHHHH`) and the entries joined by
+/// `\x1e`. Nothing when it has none, or one fish didn't write.
+fn fish_user_paths(text: &str) -> Vec<String> {
+    let value = text.lines().find_map(|l| {
+        let mut words = l.split(' ');
+        (words.next() == Some("SETUVAR"))
+            .then(|| words.next_back()?.strip_prefix("fish_user_paths:"))
+            .flatten()
+    });
+    value
+        .and_then(fish_unescape)
+        .map(|v| v.split('\u{1e}').map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// A `fish_variables` value decoded; `None` for an escape fish doesn't write.
+fn fish_unescape(v: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let digits = match chars.next()? {
+            'x' => 2,
+            'u' => 4,
+            'U' => 8,
+            '\\' => {
+                out.push('\\');
+                continue;
+            }
+            _ => return None,
+        };
+        let hex: String = chars.by_ref().take(digits).collect();
+        if hex.len() != digits {
+            return None;
+        }
+        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+    }
+    Some(out)
 }
 
 /// `text` without the lines `ours` picks (and the [`MARKER`] and blank line before one); `None`

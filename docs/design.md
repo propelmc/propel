@@ -5,7 +5,7 @@ Module docs (`//!` at the top of each `src/` file) are the reference; this is th
 ## Layout
 
 ```text
-<root>/                   $PROPEL_HOME, else ~/.propel (%LOCALAPPDATA%\propel on Windows)
+<root>/                   $PROPEL_HOME, else the home this propel is in, else ~/.propel (%LOCALAPPDATA%\propel on Windows)
 ├── bin/propel, ppl       the front door (ppl: a link; a copy on Windows)
 ├── engine/<version>/     propel-engine[.exe]: the active runtime and at most one previous
 ├── modules/<name>/<ver>/ a module's unpacked release; its manifest's `entry` is the program
@@ -13,6 +13,10 @@ Module docs (`//!` at the top of each `src/` file) are the reference; this is th
 ├── installed.json        what is installed (state.rs), written atomically under .lock
 └── .lock
 ```
+
+A `PROPEL_HOME` given to the installer lasts without being set again: `propel` recognises the
+home it is installed in (`<root>/bin` holding `propel` and `ppl`, or an `installed.json`) through
+its links (paths.rs), and on macOS and Windows hands it to the engine, whose home it is too.
 
 ## Dispatch
 

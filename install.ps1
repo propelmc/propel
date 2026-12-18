@@ -12,7 +12,8 @@
 # 3. Adds <root>\bin to the user's PATH (in a GitHub Actions job, to $env:GITHUB_PATH).
 # 4. Runs `propel install <modules>`.
 #
-# Environment: PROPEL_HOME, PROPEL_VERSION (a release, default the latest),
+# Environment: PROPEL_HOME (`propel` finds it again from where it is installed, so new shells
+# needn't set it), PROPEL_VERSION (a release, default the latest),
 # PROPEL_NO_MODIFY_PATH=1 (leave PATH alone), PROPEL_INSTALL_BASE (the release server) and
 # PROPEL_INSTALL_PUBKEY (the key SHA256SUMS is checked with), both for tests.
 

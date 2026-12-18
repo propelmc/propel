@@ -10,9 +10,11 @@
 //! other mention of `propel-engine` becomes "the Propel runtime". Every string in the error's
 //! `details` is translated too (`--json` prints them), and `--verbose` adds the engine's error
 //! code as a detail line. Through `sudo`, the engine's path follows `--`, so no path is read
-//! as one of sudo's options.
+//! as one of sudo's options. On macOS and Windows, where the engine's home is `<root>` too, it
+//! runs with `PROPEL_HOME` set to it: `<root>` may come from where `propel` is installed
+//! (paths.rs), which a new shell's environment doesn't say.
 
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Os};
 use crate::error::{Error, Result};
 use crate::process::{Cmd, Output};
 use serde::Deserialize;
@@ -180,6 +182,10 @@ impl<'a> Engine<'a> {
             Cmd::new(&self.path)
         };
         c = c.args(args.iter().map(OsString::from));
+        // Linux's engine keeps its files in system directories instead.
+        if self.ctx.platform.os != Os::Linux {
+            c = c.env("PROPEL_HOME", Some(self.ctx.root.path().into()));
+        }
         if let Some(h) = &self.host {
             c = c.env("PROPEL_HOST", Some(h.into()));
         }
@@ -369,6 +375,23 @@ mod tests {
             "Propel runtime isn't running"
         );
         assert_eq!(translate("`propel-engine` says hi"), "`Propel runtime` says hi");
+    }
+
+    /// Its home is `<root>` on macOS and Windows, so it is told; Linux's is its own.
+    #[test]
+    fn engine_home() {
+        for (os, told) in [(Os::Macos, true), (Os::Windows, true), (Os::Linux, false)] {
+            let t = TestEnv::new().with_os(os);
+            t.runner.on_engine("version", |_| {
+                Output::ok(r#"{"version":"0.2.0","build_id":"b1","api":1}"#)
+            });
+            let ctx = t.ctx();
+            Engine::new(&ctx, Path::new("/e/propel-engine"))
+                .version()
+                .unwrap();
+            let home = ("PROPEL_HOME".to_owned(), Some(t.root().path().into()));
+            assert_eq!(t.runner.calls()[0].env.contains(&home), told, "{os:?}");
+        }
     }
 
     #[test]

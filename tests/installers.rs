@@ -261,6 +261,25 @@ mod sh {
         assert_eq!(code, 0, "{out}{err}");
         assert_eq!(files(&h), [".profile"]);
 
+        // fish with XDG_CONFIG_HOME: its directory there.
+        let h = home("fish-xdg");
+        let xdg = h.join("xdg");
+        let (code, _, err) = run(
+            install_in(&t, &h, "/usr/bin/fish").env("XDG_CONFIG_HOME", &xdg),
+            &[],
+        );
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(files(&h), [".profile", "xdg/fish/conf.d/propel.fish"]);
+        assert!(err.contains("~/xdg/fish/conf.d/propel.fish"), "{err}");
+        let mut c = Command::new(t.root().bin().join("propel"));
+        clean_env(&t, &mut c);
+        let (code, out, err) = run(
+            c.env("HOME", &h).env("XDG_CONFIG_HOME", &xdg),
+            &["uninstall", "--all", "--yes"],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        assert_eq!(files(&h), [".profile"]);
+
         // Any other shell: ~/.profile.
         let h = home("ksh");
         let (code, _, err) = run(&mut install_in(&t, &h, "/bin/ksh"), &[]);
@@ -362,7 +381,10 @@ mod sh {
             err.contains("Left ~/.local/bin/propel alone: it isn't Propel's"),
             "{err}"
         );
-        assert!(err.contains("Left ~/.local/bin/ppl alone"), "{err}");
+        assert!(
+            err.contains("Left ~/.local/bin/ppl alone: it leads to /elsewhere/ppl"),
+            "{err}"
+        );
         let (code, out, err) = uninstall_in(&t, &h);
         assert_eq!(code, 0, "{out}{err}");
         assert_eq!(read(&local.join("propel")), "mine");
@@ -379,6 +401,76 @@ mod sh {
         assert_eq!(code, 0, "{err}");
         assert!(err.contains("PATH yourself"), "{err}");
         assert_eq!(files(&h), [".local/bin/ppl", ".local/bin/propel"]);
+    }
+
+    /// A home the installer was given as `PROPEL_HOME` is `propel`'s in a new shell, where nothing
+    /// sets it: through `~/.local/bin`'s links and `ppl`, `propel doctor` checks what a new shell
+    /// finds, an update replaces it in place, and `propel uninstall --all` takes out its lines
+    /// and links.
+    #[test]
+    fn a_custom_home_is_found_from_the_binary() {
+        let t = TestEnv::new();
+        publish_this_propel(&t, "0.1.0");
+        let h = home(&t);
+        let local = h.join(".local/bin");
+        std::fs::create_dir_all(&local).unwrap();
+        let custom = t.dir.path().join("custom");
+        let bin = custom.join("bin");
+        let (code, _, err) = run(install_sh(&t).env("PROPEL_HOME", &custom), &[]);
+        assert_eq!(code, 0, "{err}");
+        for f in [".profile", ".bashrc"] {
+            assert_eq!(read(&h.join(f)), profiles::block(&posix_line(&bin)), "{f}");
+        }
+        let new_shell = |exe: &Path| {
+            let mut c = Command::new(exe);
+            clean_env(&t, &mut c);
+            c.env_remove("PROPEL_HOME").env("SHELL", "/bin/bash");
+            c
+        };
+        for exe in [local.join("propel"), local.join("ppl"), bin.join("ppl")] {
+            let (_, out, err) = run(&mut new_shell(&exe), &["doctor", "--json"]);
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+            let rows = v["checks"].as_array().unwrap();
+            let row = |id: &str| rows.iter().find(|r| r["id"] == id).cloned();
+            let path = row("path").unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(
+                path["summary"],
+                format!("{} is not on PATH", bin.display()),
+                "{}",
+                exe.display()
+            );
+            // `bash -l -c` reads ~/.profile, which puts <custom>/bin on PATH.
+            if Path::new("/bin/bash").is_file() {
+                let shell = row("path.shell").unwrap_or_else(|| panic!("{v}"));
+                assert_eq!(shell["status"], "pass", "{shell}");
+            }
+        }
+        assert!(!h.join(".propel").exists());
+
+        // An update replaces <custom>/bin/propel; ppl and the links still lead to it.
+        publish_this_propel(&t, "0.2.0");
+        let (code, out, err) = run(
+            new_shell(&local.join("ppl")).env("PROPEL_FAKE_VERSION", "0.0.1"),
+            &["update", "cli", "--yes", "--json"],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["cli"]["changed"], true, "{out}");
+        assert_eq!(
+            std::fs::read(bin.join("propel")).unwrap(),
+            std::fs::read(env!("CARGO_BIN_EXE_propel")).unwrap()
+        );
+
+        let (code, out, err) = run(
+            &mut new_shell(&local.join("propel")),
+            &["uninstall", "--all", "--yes"],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        for f in [".profile", ".bashrc"] {
+            assert_eq!(read(&h.join(f)), "", "{f}");
+        }
+        assert_eq!(files(&h), [".bashrc", ".profile"], "links gone");
+        assert!(!custom.exists(), "{out}{err}");
     }
 
     /// The real shells this machine has, as a script or an agent starts them: `zsh -c` and

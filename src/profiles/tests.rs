@@ -1,4 +1,18 @@
 use super::*;
+#[cfg(unix)]
+use crate::testkit::FakeRunner;
+#[cfg(unix)]
+use std::sync::Arc;
+
+/// fish's file under `~/.config`, where fish looks without `XDG_CONFIG_HOME`.
+#[cfg(unix)]
+const FISH_FILE: &str = ".config/fish/conf.d/propel.fish";
+
+/// [`remove`] where fish runs nothing.
+#[cfg(unix)]
+fn rm(env: &Env, bin: &Path) -> Removed {
+    remove(env, &Arc::new(FakeRunner::default()), bin)
+}
 
 #[cfg(unix)] // only fresh_shells, which is Unix-only
 fn env(home: &Path, shell: &str) -> Env {
@@ -134,6 +148,32 @@ fn fresh_shells() {
         r#"mkdir -p ~/.config/fish/conf.d && echo 'fish_add_path -g "/p/bin"' >> ~/.config/fish/conf.d/propel.fish"#
     );
 
+    // fish's directory is $XDG_CONFIG_HOME/fish when that is absolute; it goes along too.
+    let mut e = env(home, "/usr/local/bin/fish");
+    e.set("XDG_CONFIG_HOME", home.join("xdg"));
+    let s = fresh_shell(&e, bin).unwrap();
+    assert!(s.fix.ends_with(" >> ~/xdg/fish/conf.d/propel.fish"), "{}", s.fix);
+    assert!(s.cmd.env.iter().any(|(k, _)| k == "XDG_CONFIG_HOME"));
+    e.set("XDG_CONFIG_HOME", "rel");
+    let s = fresh_shell(&e, bin).unwrap();
+    assert!(
+        s.fix.ends_with(" >> ~/.config/fish/conf.d/propel.fish"),
+        "{}",
+        s.fix
+    );
+    assert!(!s.cmd.env.iter().any(|(k, _)| k == "XDG_CONFIG_HOME"));
+    e.set("XDG_CONFIG_HOME", home.join("xdg"));
+    e.set("SHELL", "/bin/zsh");
+    assert!(
+        !fresh_shell(&e, bin)
+            .unwrap()
+            .cmd
+            .env
+            .iter()
+            .any(|(k, _)| k == "XDG_CONFIG_HOME"),
+        "fish's alone"
+    );
+
     // bash -l reads .bash_profile, else .bash_login, else .profile.
     let bash = || fresh_shell(&env(home, "/bin/bash"), bin).unwrap();
     assert_eq!(bash().how, "bash -l -c");
@@ -255,7 +295,7 @@ fn removes_lines_and_links() {
 
     let mut e = env(&home, "/bin/zsh");
     e.set("ZDOTDIR", &zdot);
-    let r = remove(&e, &bin);
+    let r = rm(&e, &bin);
     assert!(r.kept.is_empty(), "{:?}", r.kept);
     let mut got = r.profiles.clone();
     got.sort();
@@ -295,19 +335,19 @@ fn removes_lines_and_links() {
     assert!(!lb.join("propel").exists());
     assert!(lb.join("ppl").is_symlink());
     // Again: nothing left to take out.
-    assert_eq!(remove(&e, &bin), Removed::default());
+    assert_eq!(rm(&e, &bin), Removed::default());
 
     // A link spelled through the symlinked root is ours too.
     std::os::unix::fs::symlink(alias.join("bin/propel"), lb.join("propel")).unwrap();
-    assert_eq!(remove(&e, &bin).links, [lb.join("propel")]);
+    assert_eq!(rm(&e, &bin).links, [lb.join("propel")]);
 
     // ~/.local/bin as <bin> itself: its files are propel, not links to it.
-    let r = remove(&e, &lb);
+    let r = rm(&e, &lb);
     assert!(r.links.is_empty());
     // No HOME: nothing to look at.
     let mut e = env(&home, "/bin/zsh");
     e.remove("HOME");
-    assert_eq!(remove(&e, &bin), Removed::default());
+    assert_eq!(rm(&e, &bin), Removed::default());
 }
 
 #[cfg(unix)]
@@ -328,7 +368,7 @@ fn what_cant_be_changed_is_kept() {
     let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     mode(&home, 0o555);
     mode(&lb, 0o555);
-    let r = remove(&env(&home, "/bin/zsh"), &bin);
+    let r = rm(&env(&home, "/bin/zsh"), &bin);
     mode(&home, 0o755);
     mode(&lb, 0o755);
     assert!(r.profiles.is_empty() && r.links.is_empty(), "{r:?}");
@@ -337,7 +377,7 @@ fn what_cant_be_changed_is_kept() {
     std::fs::write(home.join(FISH_FILE), block(&fish_line(&bin))).unwrap();
     let conf = home.join(".config/fish/conf.d");
     mode(&conf, 0o555);
-    let r = remove(&env(&home, "/bin/zsh"), &bin);
+    let r = rm(&env(&home, "/bin/zsh"), &bin);
     mode(&conf, 0o755);
     assert_eq!(r.kept.len(), 1, "{r:?}");
     assert!(r.kept[0].contains("propel.fish"), "{r:?}");
@@ -345,4 +385,168 @@ fn what_cant_be_changed_is_kept() {
     std::fs::remove_file(home.join(".zshenv")).unwrap();
     std::fs::remove_file(home.join(FISH_FILE)).unwrap();
     assert!(rewrite(&home.join(".zshenv"), "x", false).is_err());
+}
+
+#[test]
+fn reads_fish_user_paths() {
+    let text = "# This file contains fish universal variable definitions.\n# VERSION: 3.0\n\
+        SETUVAR fish_greeting:\\x1d\n\
+        SETUVAR --export --path fish_user_paths:/opt/homebrew/bin\\x1e/home/u/\\x2epropel/bin\\x1e/caf\\u00e9\\x1e/\\U0001f680\\x1e/a\\\\b\n";
+    assert_eq!(
+        fish_user_paths(text),
+        [
+            "/opt/homebrew/bin",
+            "/home/u/.propel/bin",
+            "/café",
+            "/🚀",
+            "/a\\b"
+        ]
+    );
+    assert_eq!(fish_user_paths("SETUVAR fish_user_paths:/a"), ["/a"]);
+    // As fish 3.6 and 4.8 write `fish_add_path /root/.propel/bin "/a b/café" /opt/x`.
+    assert_eq!(
+        fish_user_paths(r"SETUVAR fish_user_paths:/opt/x\x1e/a\x20b/caf\u00e9\x1e/root/\x2epropel/bin"),
+        ["/opt/x", "/a b/café", "/root/.propel/bin"]
+    );
+    for none in [
+        "",
+        "SETUVAR other:/a",
+        "SET fish_user_paths:/a",
+        "SETUVAR fish_user_paths:/a\\q",
+        "SETUVAR fish_user_paths:/a\\x2",
+        "SETUVAR fish_user_paths:/a\\xzz",
+        "SETUVAR fish_user_paths:/a\\Uffffffff",
+        "SETUVAR fish_user_paths:/a\\",
+    ] {
+        assert!(fish_user_paths(none).is_empty(), "{none}");
+    }
+}
+
+/// `fish_variables` with `entries` as `fish_user_paths`, as fish writes it.
+#[cfg(unix)]
+fn fish_variables(entries: &[&str]) -> String {
+    let enc = |p: &str| {
+        p.chars()
+            .map(|c| match c {
+                c if c.is_ascii_alphanumeric() || c == '/' || c == '_' => c.to_string(),
+                c => format!("\\x{:02x}", c as u32),
+            })
+            .collect::<String>()
+    };
+    let v: Vec<String> = entries.iter().map(|e| enc(e)).collect();
+    format!(
+        "# VERSION: 3.0\nSETUVAR fish_greeting:hi\nSETUVAR --path fish_user_paths:{}\n",
+        v.join("\\x1e")
+    )
+}
+
+/// fish's universal `fish_user_paths` (an earlier installer's unscoped `fish_add_path`): erased
+/// by fish, in `~/.config/fish` and `$XDG_CONFIG_HOME/fish`, and what fish leaves said.
+#[cfg(unix)]
+#[test]
+fn removes_fish_universal_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let bin = d.path().join("root/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let alias = d.path().join("alias");
+    std::os::unix::fs::symlink(d.path().join("root"), &alias).unwrap();
+    let alias_bin = alias.join("bin").display().to_string();
+    let bin_s = bin.display().to_string();
+    let xdg = d.path().join("xdg");
+    let vars = home.join(".config/fish/fish_variables");
+    let xvars = xdg.join("fish/fish_variables");
+    for (f, conf) in [
+        (&vars, home.join(FISH_FILE)),
+        (&xvars, xdg.join("fish/conf.d/propel.fish")),
+    ] {
+        std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+        std::fs::write(&conf, block(&format!("fish_add_path \"{bin_s}\""))).unwrap();
+        std::fs::write(f, fish_variables(&["/opt/x", &bin_s, &alias_bin])).unwrap();
+    }
+    let mut e = env(&home, "/usr/bin/fish");
+    e.set("XDG_CONFIG_HOME", &xdg);
+    // fish: erases what it is given, as `set -U -e` would.
+    let runner = Arc::new(FakeRunner::default());
+    let files = [xvars.clone()];
+    runner.on(
+        |c| c.program == Path::new("/usr/bin/fish"),
+        move |c| {
+            let gone: Vec<String> = c.args[2..]
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            for f in &files {
+                let text = std::fs::read_to_string(f).unwrap();
+                let left: Vec<String> = fish_user_paths(&text)
+                    .into_iter()
+                    .filter(|p| !gone.contains(p))
+                    .collect();
+                let left: Vec<&str> = left.iter().map(String::as_str).collect();
+                std::fs::write(f, fish_variables(&left)).unwrap();
+            }
+            crate::process::Output::ok("")
+        },
+    );
+    let r = remove(&e, &runner, &bin);
+    assert!(r.kept.is_empty(), "{:?}", r.kept);
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].args[..2], ["-c", FISH_ERASE]);
+    assert_eq!(calls[0].args[2..], [bin_s.as_str(), alias_bin.as_str()]);
+    assert_eq!(calls[0].timeout, Some(FRESH_SHELL_TIMEOUT));
+    assert_eq!(
+        calls[0].env,
+        [
+            ("HOME".to_owned(), Some(home.clone().into_os_string())),
+            ("XDG_CONFIG_HOME".to_owned(), Some(xdg.clone().into_os_string())),
+        ]
+    );
+    // fish's own (XDG's); ~/.config/fish's, which this fish never reads, stays as it was.
+    assert_eq!(
+        r.profiles,
+        [
+            home.join(FISH_FILE),
+            xdg.join("fish/conf.d/propel.fish"),
+            xvars.clone()
+        ]
+    );
+    assert_eq!(
+        fish_user_paths(&std::fs::read_to_string(&xvars).unwrap()),
+        ["/opt/x"]
+    );
+    assert_eq!(
+        fish_user_paths(&std::fs::read_to_string(&vars).unwrap()),
+        ["/opt/x", bin_s.as_str(), alias_bin.as_str()]
+    );
+    // Nothing left: fish isn't run.
+    assert_eq!(remove(&e, &runner, &bin), Removed::default());
+    assert_eq!(runner.calls().len(), 1);
+
+    // Without fish on PATH (nor as SHELL), or with one that changes nothing: said, with the
+    // command that erases it. (No XDG_CONFIG_HOME: ~/.config/fish.)
+    std::fs::write(&vars, fish_variables(&[&bin_s])).unwrap();
+    let mut e = env(&home, "/bin/zsh");
+    let r = rm(&e, &bin);
+    assert!(r.profiles.is_empty(), "{r:?}");
+    assert_eq!(
+        r.kept,
+        [format!(
+            "fish's universal fish_user_paths still has {bin_s}; in fish, run: set -U -e fish_user_paths[(contains -i -- {} $fish_user_paths)]",
+            quote(&bin_s)
+        )]
+    );
+    let path = d.path().join("path");
+    std::fs::create_dir_all(&path).unwrap();
+    crate::testkit::write_exe(&path.join("fish"), "");
+    e.set("PATH", format!("/nonexistent:relative:{}", path.display()));
+    let runner = Arc::new(FakeRunner::default());
+    let r = remove(&e, &runner, &bin);
+    assert_eq!(r.kept.len(), 1, "{r:?}");
+    assert_eq!(runner.calls()[0].program, path.join("fish"));
+    // A relative SHELL isn't run: PATH's fish is.
+    e.set("SHELL", "fish");
+    let runner = Arc::new(FakeRunner::default());
+    let _ = remove(&e, &runner, &bin);
+    assert_eq!(runner.calls()[0].program, path.join("fish"));
 }
