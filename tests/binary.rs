@@ -326,9 +326,10 @@ fn downloads_fail_cleanly() {
     assert!(err.contains("HTTP 404"), "{err}");
 }
 
-/// `propel update cli` end to end, against the release scripts' cli.json (tests/common). On
-/// Windows the running `propel.exe` is renamed aside, the new one takes its name, and the next
-/// run removes the `.old` files.
+/// `propel update cli` end to end, against the release scripts' cli.json (tests/common), from a
+/// shell without `PROPEL_HOME`: `propel` finds its home from where it is (`<root>/bin` with
+/// `propel` and `ppl`). On Windows the running `propel.exe` is renamed aside, the new one takes
+/// its name, and the next run removes the `.old` files.
 #[test]
 fn self_update_replaces_the_running_binary() {
     let t = TestEnv::new();
@@ -348,7 +349,7 @@ fn self_update_replaces_the_running_binary() {
     let mut c = Command::new(&exe);
     common::clean_env(&t, &mut c);
     let (code, out, err) = run(
-        c.env("PROPEL_FAKE_VERSION", "0.0.1"),
+        c.env("PROPEL_FAKE_VERSION", "0.0.1").env_remove("PROPEL_HOME"),
         &["update", "cli", "--yes", "--json"],
     );
     assert_eq!(code, 0, "{out}{err}");
@@ -363,7 +364,7 @@ fn self_update_replaces_the_running_binary() {
 
     let mut c = Command::new(&exe);
     common::clean_env(&t, &mut c);
-    let (code, _, err) = run(&mut c, &["--version"]);
+    let (code, _, err) = run(c.env_remove("PROPEL_HOME"), &["--version"]);
     assert_eq!(code, 0, "{err}");
     for n in names {
         assert!(!bin.join(format!("{n}.old")).exists(), "{n}.old");

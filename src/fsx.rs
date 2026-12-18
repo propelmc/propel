@@ -75,6 +75,12 @@ pub fn remove_all(path: &Path) -> Result<()> {
     r.map_err(|e| Error::io(format!("removing {}", path.display()), &e))
 }
 
+/// Whether `p` is `target` however spelled: the same path, or the same file once symlinks are
+/// resolved (`target_real`: `target` resolved, computed once by the caller).
+pub fn same_path(p: &Path, target: &Path, target_real: Option<&Path>) -> bool {
+    p == target || target_real.is_some_and(|r| fs::canonicalize(p).is_ok_and(|c| c == r))
+}
+
 /// Whether `path` is a file this user can run (on Windows: any file).
 pub fn is_executable(path: &Path) -> bool {
     let Ok(m) = fs::metadata(path) else {

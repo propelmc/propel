@@ -77,11 +77,7 @@ pub fn remove_old_binaries(ctx: &Ctx) {
 
 /// Puts the binary `new` in place of `propel` (and of `ppl` when it is a copy) in `bin`.
 pub fn replace_binaries(bin: &Path, new: &Path, os: Os) -> Result<()> {
-    let names = match os {
-        Os::Windows => ["propel.exe", "ppl.exe"],
-        _ => ["propel", "ppl"],
-    };
-    for (i, n) in names.iter().enumerate() {
+    for (i, n) in crate::paths::front_doors(os).iter().enumerate() {
         let p = bin.join(n);
         let Ok(meta) = std::fs::symlink_metadata(&p) else {
             if i == 0 {

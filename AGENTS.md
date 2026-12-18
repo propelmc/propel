@@ -66,6 +66,9 @@ Each is a rule whose violation is a bug; the named module's docs and tests hold 
   up again.
 - **Root only runs what root owns**: Linux setup and uninstall go through `sudo` after an explicit
   question (or `--yes`), and uninstall prefers the root-owned system copy of the engine.
+- **A home given to the installer outlasts its `PROPEL_HOME`** (`paths.rs`): `<root>` is
+  `PROPEL_HOME`, else the Propel home this `propel` is installed in, else `~/.propel`; on macOS and
+  Windows the engine is told it (`PROPEL_HOME`), as modules are.
 - **Modules get exactly the handoff environment** (`dispatch.rs::HANDOFF_VARS`): set from this run
   or removed, never inherited.
 - **Every error is an `Error` with a stable code** (`error.rs`); the exit code comes from the code.

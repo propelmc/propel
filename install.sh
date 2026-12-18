@@ -17,7 +17,8 @@
 # Running it again updates `propel` and installs the modules named, alongside the ones there.
 #
 # Environment:
-#   PROPEL_HOME             where Propel lives (default ~/.propel)
+#   PROPEL_HOME             where Propel lives (default ~/.propel); `propel` finds it again
+#                           from where it is installed, so new shells needn't set it
 #   PROPEL_VERSION          a `propel` release to install (e.g. 0.1.0; default the latest)
 #   PROPEL_NO_MODIFY_PATH   1: leave shell profiles and ~/.local/bin alone
 #   PROPEL_INSTALL_BASE     the release server (default https://github.com; for tests)
@@ -162,7 +163,10 @@ add_to_path() {
     */bash) add_line "$HOME/.bashrc" "$line" "$old" ;;
     */fish)
       # Global, not fish_add_path's default universal variable, which would outlive the file.
-      fish="$HOME/.config/fish/conf.d/propel.fish"
+      case ${XDG_CONFIG_HOME:-} in
+        /*) fish="$XDG_CONFIG_HOME/fish/conf.d/propel.fish" ;;
+        *) fish="$HOME/.config/fish/conf.d/propel.fish" ;;
+      esac
       fline="fish_add_path -g \"$1\""
       if ! { [ -f "$fish" ] && grep -qxF "$fline" "$fish"; }; then
         # The file is Propel's own: an earlier installer's unscoped line is replaced.
@@ -175,7 +179,8 @@ add_to_path() {
 }
 
 # `link_local DIR`: links propel and ppl into ~/.local/bin, to DIR's, when that directory exists
-# or is on PATH; a file of another's there stays, and a link that can't be made is said.
+# or is on PATH; a file of another's there stays, as does a link elsewhere (another Propel home's
+# too: remove it to have this one's), and a link that can't be made is said.
 link_local() {
   dir="$HOME/.local/bin"
   [ "$1" != "$dir" ] || return 0
@@ -187,7 +192,9 @@ link_local() {
   for n in propel ppl; do
     if [ -L "$dir/$n" ] && [ "$(readlink "$dir/$n")" = "$1/$n" ]; then
       continue
-    elif [ -e "$dir/$n" ] || [ -L "$dir/$n" ]; then
+    elif [ -L "$dir/$n" ]; then
+      say "Left $(tilde "$dir/$n") alone: it leads to $(readlink "$dir/$n")"
+    elif [ -e "$dir/$n" ]; then
       say "Left $(tilde "$dir/$n") alone: it isn't Propel's"
     elif ln -s "$1/$n" "$dir/$n" 2> /dev/null; then
       linked="$linked${linked:+ and }$n"

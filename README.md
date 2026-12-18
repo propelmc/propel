@@ -30,7 +30,7 @@ macOS and Linux it adds a line to your shell's profiles (`~/.zshenv` for zsh, so
 too) and links `propel` and `ppl` into `~/.local/bin` when it exists or is on your PATH; on
 Windows it adds it to your user PATH. `PROPEL_NO_MODIFY_PATH=1` skips that, and `propel doctor`
 checks what a new shell finds. On macOS and Linux, `propel uninstall --all` takes those lines and
-links out again.
+links out again (and the fish `fish_user_paths` entry earlier installers made).
 
 ## Capabilities
 
@@ -53,7 +53,7 @@ propel version            # show installed versions
 propel uninstall dev      # remove a module (`--all`: remove Propel and cached data)
 ```
 
-Every platform command supports `--json` (single JSON object on stdout; progress and structured errors on stderr), `-q`, and `-v`. Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows; override with `PROPEL_HOME`).
+Every platform command supports `--json` (single JSON object on stdout; progress and structured errors on stderr), `-q`, and `-v`. Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows). To put it elsewhere, set `PROPEL_HOME` when you run the installer; `propel` then finds that home from where it is installed, so new shells don't need `PROPEL_HOME` set, and a `PROPEL_HOME` that is set still wins.
 
 ## GitHub Actions
 
