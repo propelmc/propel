@@ -19,6 +19,7 @@ pub mod http;
 pub mod manifest;
 pub mod paths;
 pub mod process;
+pub mod profiles;
 pub mod solver;
 pub mod state;
 #[cfg(any(test, feature = "testkit"))]

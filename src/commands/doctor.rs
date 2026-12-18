@@ -1,9 +1,14 @@
 //! `propel doctor [--json]` (spec §3.4): one check list over three layers. Exit 0 when nothing
 //! fails (warnings included), 1 when a check fails.
 //!
-//! 1. **Platform:** `installed.json` reads; `<root>/bin` is on `PATH`; the active engine
-//!    satisfies every module's `(api, min)`; `PROPEL_ENGINE` and the `PROPEL_MODULE_*` overrides
-//!    dispatch honors (not `PROPEL_MODULE_ENGINE`, a built-in's or an invalid name's), as info.
+//! 1. **Platform:** `installed.json` reads; `<root>/bin` is on `PATH`; on Unix with
+//!    `<root>/bin/propel` there, a new non-interactive `$SHELL` finds this `propel`
+//!    (`profiles::fresh_shell`: `zsh -c`, `fish -c`, or `-l -c` for bash, sh, dash and ksh, with a
+//!    minimal environment and the system PATH; no row for another shell or without `SHELL`), else
+//!    a warning with the line for the file that shell reads (also when it finds another `propel`
+//!    first, doesn't answer within 5 s or can't start); the active engine satisfies every
+//!    module's `(api, min)`; `PROPEL_ENGINE` and the `PROPEL_MODULE_*` overrides dispatch honors
+//!    (not `PROPEL_MODULE_ENGINE`, a built-in's or an invalid name's), as info.
 //! 2. **Runtime:** `<engine> doctor --json` (its rows, remedies in `propel` terms) and
 //!    `<engine> connect --no-start --json`, which never wakes a sleeping VM or daemon.
 //! 3. **Modules:** each module installed with `"doctor": true` runs `<entry> --doctor --json`
@@ -17,16 +22,20 @@
 //! status, summary, fix?, detail?}]}`; `status` adds `info` to the engine's values.
 
 use super::Run;
+use crate::ctx::Os;
 use crate::dispatch::{self, EngineSource, ModuleBin, resolve_engine, resolve_module};
 use crate::engine::{Engine, translate};
 use crate::error::{Result, code};
+use crate::fsx;
 use crate::manifest;
 use crate::paths::validate_version;
 use crate::process::Cmd;
+use crate::profiles;
 use crate::solver;
 use crate::state::Installed;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -156,6 +165,9 @@ fn platform(r: &Run, state: &Result<Installed>) -> Vec<Row> {
                 bin.display()
             ))
         });
+        if ctx.platform.os != Os::Windows {
+            rows.extend(new_shell_row(r, &bin));
+        }
     }
     if let Some(s) = st
         && !s.modules.is_empty()
@@ -182,6 +194,58 @@ fn platform(r: &Run, state: &Result<Installed>) -> Vec<Row> {
         ));
     }
     rows
+}
+
+/// Whether a new non-interactive `$SHELL` finds `<bin>/propel`.
+fn new_shell_row(r: &Run, bin: &Path) -> Option<Row> {
+    let ctx = r.ctx;
+    let ours = bin.join("propel");
+    if !fsx::is_executable(&ours) {
+        return None;
+    }
+    let shell = profiles::fresh_shell(&ctx.env, bin)?;
+    let how = &shell.how;
+    let row = |status, summary: String| row("platform", "path.shell", "Scripts and agents", status, summary);
+    let o = match ctx.runner.run(&shell.cmd, &mut |_| {}) {
+        Ok(o) if o.timed_out => {
+            let secs = profiles::FRESH_SHELL_TIMEOUT.as_secs();
+            return Some(row(
+                Status::Warn,
+                format!("a new `{how}` didn't answer within {secs}s"),
+            ));
+        }
+        Ok(o) => o,
+        Err(e) => return Some(row(Status::Warn, format!("couldn't start a new `{how}`: {e}"))),
+    };
+    // `command -v`'s answer: a path, or the name for an alias or a function; a profile may print
+    // other lines around it.
+    let stdout = o.stdout_str();
+    let found = if o.success() {
+        stdout
+            .lines()
+            .map(str::trim)
+            .rfind(|l| *l == "propel" || l.ends_with("/propel") || l.starts_with("alias propel="))
+    } else {
+        None
+    };
+    Some(match found {
+        None => row(
+            Status::Warn,
+            format!("a new `{how}` doesn't find propel, so scripts and coding agents can't run it"),
+        )
+        .fix(shell.fix),
+        Some(p)
+            if Path::new(p).is_absolute()
+                && std::fs::canonicalize(p).ok() != std::fs::canonicalize(&ours).ok() =>
+        {
+            row(
+                Status::Warn,
+                format!("a new `{how}` runs {p}, not {}", ours.display()),
+            )
+            .fix(shell.fix)
+        }
+        Some(_) => row(Status::Pass, format!("a new `{how}` finds propel")),
+    })
 }
 
 /// The active engine against every module's needs.

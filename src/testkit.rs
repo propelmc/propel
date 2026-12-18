@@ -514,6 +514,11 @@ impl TestEnv {
         self.dir.path().join("sys")
     }
 
+    /// `HOME`.
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
     pub fn path_dir(&self) -> PathBuf {
         self.dir.path().join("path")
     }

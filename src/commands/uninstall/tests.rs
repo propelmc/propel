@@ -175,9 +175,105 @@ fn all_removes_propel() {
     ] {
         assert!(!p.exists(), "{}", p.display());
     }
+    assert_eq!(v["profiles"], serde_json::json!([]));
+    assert_eq!(v["links"], serde_json::json!([]));
     let t = two_modules();
     let o = t.run(&["uninstall", "--all", "--yes"]);
     assert!(o.out.contains("✓  Removed propel"), "{}", o.out);
+    assert!(!o.out.contains("PATH"), "nothing to take off it: {}", o.out);
+}
+
+#[cfg(unix)]
+#[test]
+fn all_takes_propel_off_path() {
+    use crate::profiles::{fish_line, plain_line, posix_line};
+    let t = two_modules();
+    let bin = t.root().bin();
+    let home = t.home();
+    let lb = home.join(".local/bin");
+    std::fs::create_dir_all(home.join(".config/fish/conf.d")).unwrap();
+    std::fs::create_dir_all(&lb).unwrap();
+    let block = |l: String| crate::profiles::block(&l);
+    std::fs::write(home.join(".zshenv"), block(posix_line(&bin))).unwrap();
+    std::fs::write(home.join(".zshrc"), format!("mine\n{}", block(plain_line(&bin)))).unwrap();
+    std::fs::write(
+        home.join(".config/fish/conf.d/propel.fish"),
+        block(fish_line(&bin)),
+    )
+    .unwrap();
+    // Another root's line and a file of someone else's stay.
+    let other = posix_line(std::path::Path::new("/elsewhere/bin"));
+    std::fs::write(home.join(".profile"), block(other.clone())).unwrap();
+    std::os::unix::fs::symlink(bin.join("propel"), lb.join("propel")).unwrap();
+    std::os::unix::fs::symlink(bin.join("ppl"), lb.join("ppl")).unwrap();
+    write_exe(&lb.join("other"), "");
+
+    let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let v = o.json();
+    assert_eq!(v["profiles"].as_array().unwrap().len(), 3, "{v}");
+    assert_eq!(v["links"], serde_json::json!([lb.join("propel"), lb.join("ppl")]));
+    assert_eq!(std::fs::read_to_string(home.join(".zshenv")).unwrap(), "");
+    assert!(!home.join(".config/fish/conf.d/propel.fish").exists());
+    assert_eq!(std::fs::read_to_string(home.join(".zshrc")).unwrap(), "mine\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".profile")).unwrap(),
+        block(other)
+    );
+    assert!(!lb.join("propel").is_symlink() && !lb.join("ppl").is_symlink());
+    assert!(lb.join("other").exists());
+
+    let t = two_modules();
+    let home = t.home();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".zshenv"), block(posix_line(&t.root().bin()))).unwrap();
+    let lb = home.join(".local/bin");
+    std::fs::create_dir_all(&lb).unwrap();
+    std::os::unix::fs::symlink(t.root().bin().join("ppl"), lb.join("ppl")).unwrap();
+    let o = t.run(&["uninstall", "--all", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(
+        o.out.contains(&format!(
+            "✓  Removed {} from PATH in {}",
+            t.root().bin().display(),
+            home.join(".zshenv").display()
+        )),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("✓  Removed the links"), "{}", o.out);
+}
+
+#[cfg(unix)]
+#[test]
+fn path_entries_that_cant_be_removed_are_said_and_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    if crate::testkit::this_uid() == 0 {
+        return;
+    }
+    let t = two_modules();
+    let lb = t.home().join(".local/bin");
+    std::fs::create_dir_all(&lb).unwrap();
+    std::os::unix::fs::symlink(t.root().bin().join("propel"), lb.join("propel")).unwrap();
+    std::fs::set_permissions(&lb, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
+    std::fs::set_permissions(&lb, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(o.json()["kept"].as_array().unwrap().len(), 1, "{}", o.out);
+    let o = t.run(&["uninstall", "--all", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+}
+
+#[test]
+fn windows_keeps_its_user_path() {
+    let t = TestEnv::new().with_os(Os::Windows);
+    t.engine_ok();
+    let mut s = installed(None, &[]);
+    s.engine = Some(t.managed_engine("0.2.0"));
+    t.installed_module(&mut s, "dev", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    let o = t.run(&["uninstall", "--all", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
     assert!(o.out.contains("may still be on your PATH"), "{}", o.out);
 }
 

@@ -15,11 +15,17 @@
 //! `<root>/engine/` goes, so a directory that can't be removed (said so, in `kept`) never leaves
 //! a state claiming a runtime that no longer runs.
 //!
-//! `--all` then removes what `propel` put in `<root>` and nothing else: `installed.json`,
+//! `--all` then removes what `propel` put in `<root>`, and nothing else there: `installed.json`,
 //! `staging/`, `bin/propel` and `bin/ppl` (with Windows' `.old` copies) and the `.lock`; the
 //! `bin/`, `modules/` and `engine/` directories and `<root>` itself only when that leaves them
 //! empty (a `PROPEL_HOME` shared with other tools keeps their files). On Windows the running
-//! `propel.exe` can't be deleted: it is left, and said so.
+//! `propel.exe` can't be deleted: it is left, and said so. On Unix it first takes out the PATH
+//! entries `install.sh` made, and only those (`profiles::remove`: the profile lines for
+//! `<root>/bin`, the links to it in `~/.local/bin`); one that can't be is a warning and goes in
+//! `kept`. On Windows `<root>\bin` stays on the user's `Path`, and the output says so.
+//!
+//! `--json` prints `{"schema": "propel.uninstall/v1", "modules", "runtime", "all", "profiles",
+//! "links", "kept"}`: `profiles` and `links` are what came off PATH.
 //!
 //! Without a terminal and without `--yes`, a last module's runtime stays (and the output says
 //! how to remove it); `--all` refuses before removing anything. Declining `--all`'s question is
@@ -34,6 +40,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result, code};
 use crate::fsx;
 use crate::manifest;
+use crate::profiles::{self, Removed};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -98,16 +105,24 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
     Ok(Some(report))
 }
 
-/// `--all`'s last step: what `propel` put in `<root>`, and directories only when empty.
-fn remove_propel(r: &mut Run, kept: &mut Vec<String>) {
+/// `--all`'s last step: what `propel` put in `<root>`, and directories only when empty; the PATH
+/// entries the installer made.
+fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
     let ctx = r.ctx;
     let root = &ctx.root;
+    let bin = root.bin();
+    let windows = ctx.platform.os == Os::Windows;
+    // While <bin> is there: a line naming it through a symlink is found by resolving it.
+    let mut path = if windows {
+        Removed::default()
+    } else {
+        profiles::remove(&ctx.env, &bin)
+    };
     for p in [root.installed_json(), root.staging()] {
         if let Err(e) = fsx::remove_all(&p) {
             kept.push(e.message);
         }
     }
-    let bin = root.bin();
     let mut in_use = Vec::new();
     for n in ["propel", "ppl"] {
         let exe = bin.join(ctx.platform.exe(n));
@@ -123,15 +138,11 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) {
         }
     }
     // Only empty: a shared PROPEL_HOME keeps other tools' files.
-    for d in [bin, root.modules(), root.engines()] {
+    for d in [&bin, &root.modules(), &root.engines()] {
         let _ = std::fs::remove_dir(d);
     }
     if in_use.is_empty() {
         r.ui.success("Removed propel", None);
-        r.ui.status(&format!(
-            "{} may still be on your PATH in your shell profile",
-            root.bin().display()
-        ));
     } else {
         for f in &in_use {
             r.ui.warning(&format!(
@@ -140,6 +151,31 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) {
             ));
         }
     }
+    let listed = |ps: &[PathBuf]| {
+        ps.iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !path.profiles.is_empty() {
+        let line = format!(
+            "Removed {} from PATH in {}",
+            bin.display(),
+            listed(&path.profiles)
+        );
+        r.ui.success(&line, None);
+    }
+    if !path.links.is_empty() {
+        r.ui.success(&format!("Removed the links {}", listed(&path.links)), None);
+    }
+    for k in &path.kept {
+        r.ui.warning(&format!("Couldn't take propel off PATH: {k}"));
+    }
+    kept.append(&mut path.kept);
+    if windows {
+        r.ui.status(&format!("{} may still be on your PATH", bin.display()));
+    }
+    path
 }
 
 pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
@@ -207,18 +243,23 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
     if last && !remove_runtime_too && txn.state.engine.is_some() {
         r.ui.status("The Propel runtime stays; remove it with 'propel uninstall --all'");
     }
-    if a.all {
-        remove_propel(r, &mut kept);
+    let path = if a.all {
+        let path = remove_propel(r, &mut kept);
         drop(txn);
         let _ = std::fs::remove_file(ctx.root.lock_file());
         let _ = std::fs::remove_dir(ctx.root.path());
-    }
+        path
+    } else {
+        Removed::default()
+    };
     if r.global.json {
         r.json(&json!({
             "schema": "propel.uninstall/v1",
             "modules": targets,
             "runtime": runtime,
             "all": a.all,
+            "profiles": path.profiles,
+            "links": path.links,
             "kept": kept,
         }));
     } else {
