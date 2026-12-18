@@ -111,31 +111,24 @@ tilde() {
 }
 
 # `add_line FILE LINE [OLD]`: appends `# Propel` and LINE to FILE (made if missing) unless it has
-# LINE, or OLD (what an earlier installer wrote), as a line of its own.
+# LINE, or OLD (what an earlier installer wrote), as a line of its own; adds FILE to the caller's
+# $added. A file that can't be written (a read-only dotfiles link) is said, not fatal.
 add_line() {
   if [ -f "$1" ] && { grep -qxF "$2" "$1" || { [ -n "${3:-}" ] && grep -qxF "$3" "$1"; }; }; then
     return 0
   fi
-  mkdir -p "$(dirname "$1")"
-  printf '\n# Propel\n%s\n' "$2" >> "$1"
+  if ! { mkdir -p "$(dirname "$1")" && printf '\n# Propel\n%s\n' "$2" >> "$1"; } 2> /dev/null; then
+    say "Couldn't write $(tilde "$1"); add this line to it yourself: $2"
+    return 0
+  fi
   added="$added${added:+, }$(tilde "$1")"
 }
 
-# `add_to_path DIR`: makes DIR part of PATH for new shells, interactive or not (in a GitHub
-# Actions job, for later steps instead). src/profiles.rs is the other half: `propel doctor`
-# checks what a new non-interactive shell finds and `propel uninstall --all` removes these.
-#
-# - `~/.profile` (sh, dash, ksh and bash login shells; a Linux desktop session reads it at login),
-#   and `~/.bash_profile` or else `~/.bash_login` when one exists (`bash -l` reads it instead);
-# - per $SHELL: zsh `~/.zshenv` (every zsh reads it, `zsh -c` too) and `${ZDOTDIR:-~}/.zshrc`;
-#   bash `~/.bashrc` (interactive; non-interactive bash reads no file at all); fish
-#   `~/.config/fish/conf.d/propel.fish`;
-# - `propel` and `ppl` linked into `~/.local/bin` when that directory exists or is on PATH:
-#   where it is on PATH, a program that reads no profile finds them too. Nothing there is
-#   replaced but those links.
-#
-# Each line is added once (a re-install adds nothing) and puts DIR first on PATH only when it
-# isn't there yet. PROPEL_NO_MODIFY_PATH=1 leaves profiles and ~/.local/bin alone.
+# `add_to_path DIR`: makes DIR part of PATH for new shells, interactive or not: scripts and coding
+# agents run `zsh -c`, `bash -lc` or no shell at all (in a GitHub Actions job, $GITHUB_PATH
+# instead). Which files get which line, and why, is src/profiles.rs's doc: `propel doctor` checks
+# what a new shell finds, `propel uninstall --all` takes these out. Each is added once;
+# PROPEL_NO_MODIFY_PATH=1 leaves profiles and ~/.local/bin alone.
 add_to_path() {
   if [ -n "${GITHUB_PATH:-}" ]; then
     echo "$1" >> "$GITHUB_PATH"
@@ -161,21 +154,33 @@ add_to_path() {
   case ${SHELL:-} in
     */zsh)
       add_line "$HOME/.zshenv" "$line" "$old"
+      if [ -n "${ZDOTDIR:-}" ] && [ "$ZDOTDIR" != "$HOME" ]; then
+        add_line "$ZDOTDIR/.zshenv" "$line" "$old"
+      fi
       add_line "${ZDOTDIR:-$HOME}/.zshrc" "$line" "$old"
       ;;
     */bash) add_line "$HOME/.bashrc" "$line" "$old" ;;
-    */fish) add_line "$HOME/.config/fish/conf.d/propel.fish" "fish_add_path \"$1\"" ;;
+    */fish)
+      # Global, not fish_add_path's default universal variable, which would outlive the file.
+      fish="$HOME/.config/fish/conf.d/propel.fish"
+      fline="fish_add_path -g \"$1\""
+      if ! { [ -f "$fish" ] && grep -qxF "$fline" "$fish"; }; then
+        # The file is Propel's own: an earlier installer's unscoped line is replaced.
+        rm -f "$fish" 2> /dev/null || true
+        add_line "$fish" "$fline"
+      fi
+      ;;
   esac
   [ -z "$added" ] || say "Added $1 to PATH in $added (open a new terminal to use it)"
 }
 
 # `link_local DIR`: links propel and ppl into ~/.local/bin, to DIR's, when that directory exists
-# or is on PATH; a file of another's there stays.
+# or is on PATH; a file of another's there stays, and a link that can't be made is said.
 link_local() {
   dir="$HOME/.local/bin"
   [ "$1" != "$dir" ] || return 0
   case ":${PATH:-}:" in
-    *":$dir:"*) mkdir -p "$dir" ;;
+    *":$dir:"*) mkdir -p "$dir" 2> /dev/null || return 0 ;;
     *) [ -d "$dir" ] || return 0 ;;
   esac
   linked=''
@@ -184,9 +189,10 @@ link_local() {
       continue
     elif [ -e "$dir/$n" ] || [ -L "$dir/$n" ]; then
       say "Left $(tilde "$dir/$n") alone: it isn't Propel's"
-    else
-      ln -s "$1/$n" "$dir/$n"
+    elif ln -s "$1/$n" "$dir/$n" 2> /dev/null; then
       linked="$linked${linked:+ and }$n"
+    else
+      say "Couldn't link $n into $(tilde "$dir")"
     fi
   done
   [ -z "$linked" ] || say "Linked $linked into $(tilde "$dir")"
@@ -204,6 +210,8 @@ main() {
     /*) ;;
     *) root="$(pwd)/$root" ;;
   esac
+  # As propel spells it (src/paths.rs): no trailing slash.
+  while [ "$root" != / ] && [ "${root%/}" != "$root" ]; do root=${root%/}; done
   bin="$root/bin"
   t=$(target)
   if [ -n "${PROPEL_VERSION:-}" ]; then

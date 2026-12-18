@@ -26,7 +26,7 @@ pub fn clean_env(t: &TestEnv, c: &mut Command) {
     }
     c.env_clear()
         .env("PATH", std::env::join_paths(path).unwrap())
-        .env("HOME", t.dir.path().join("home"))
+        .env("HOME", t.home())
         .env("PROPEL_HOME", t.root().path())
         .env("PROPEL_FAKE_RELEASES", t.server.url(""))
         .env("PROPEL_FAKE_PUBKEY", &key)

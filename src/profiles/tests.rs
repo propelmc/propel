@@ -19,10 +19,34 @@ fn lines() {
         r#"case ":$PATH:" in *":/home/u/.propel/bin:"*) ;; *) export PATH="/home/u/.propel/bin:$PATH" ;; esac"#
     );
     assert_eq!(plain_line(bin), r#"export PATH="/home/u/.propel/bin:$PATH""#);
-    assert_eq!(fish_line(bin), r#"fish_add_path "/home/u/.propel/bin""#);
-    assert_eq!(local_bin(Path::new("/home/u")), Path::new("/home/u/.local/bin"));
+    assert_eq!(fish_line(bin), r#"fish_add_path -g "/home/u/.propel/bin""#);
+    assert_eq!(block("x"), "\n# Propel\nx\n");
+    for l in [posix_line(bin), plain_line(bin), fish_line(bin)] {
+        assert_eq!(line_dir(&l), Some("/home/u/.propel/bin"), "{l}");
+    }
+    assert_eq!(
+        line_dir(r#"fish_add_path "/b""#),
+        Some("/b"),
+        "an earlier installer's"
+    );
+    for other in [
+        r#"case ":$PATH:" in *":/a:"*) ;; *) export PATH="/b:$PATH" ;; esac"#,
+        r#"case ":$PATH:" in *":/a"#,
+        r#"case ":$PATH:" in *":/a:"*) ;; *) export PATH="/a:$PATH""#,
+        r#"export PATH="/a""#,
+        "  export PATH=\"/a:$PATH\"",
+        "fish_add_path /a",
+        "",
+    ] {
+        assert_eq!(line_dir(other), None, "{other}");
+    }
+    assert!(line_safe(bin));
+    for c in ["\"", "$", "`", "\\"] {
+        assert!(!line_safe(Path::new(&format!("/a{c}b"))), "{c}");
+    }
 }
 
+/// The line itself, run by the shells this machine has (no profile of the user's read).
 #[cfg(unix)]
 #[test]
 fn posix_line_puts_bin_first_once() {
@@ -31,12 +55,20 @@ fn posix_line_puts_bin_first_once() {
         "PATH=/usr/bin:/bin\n{l}\n{l}\necho \"$PATH\"\n",
         l = posix_line(bin)
     );
-    for sh in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+    let home = tempfile::tempdir().unwrap();
+    for (sh, flags) in [
+        ("/bin/sh", &[][..]),
+        ("/bin/bash", &["--norc", "--noprofile"][..]),
+        ("/bin/zsh", &["-f"][..]),
+    ] {
         if !Path::new(sh).is_file() {
             continue;
         }
         let o = std::process::Command::new(sh)
+            .args(flags)
             .args(["-c", &script])
+            .env_clear()
+            .env("HOME", home.path())
             .output()
             .unwrap();
         assert_eq!(
@@ -67,11 +99,37 @@ fn fresh_shells() {
     assert_eq!(s.cmd.env[0].1.as_deref(), Some(std::ffi::OsStr::new(SYSTEM_PATH)));
     assert_eq!(s.fix, r#"echo 'export PATH="/p/bin:$PATH"' >> ~/.zshenv"#);
 
+    // ZDOTDIR goes along to zsh, which then reads its .zshenv.
+    let mut e = env(home, "/bin/zsh");
+    e.set("ZDOTDIR", home.join("z"));
+    let s = fresh_shell(&e, bin).unwrap();
+    assert!(s.cmd.env.iter().any(|(k, _)| k == "ZDOTDIR"));
+    assert_eq!(
+        s.fix,
+        r#"mkdir -p ~/z && echo 'export PATH="/p/bin:$PATH"' >> ~/z/.zshenv"#
+    );
+    e.set("ZDOTDIR", "/etc/zdot");
+    assert!(
+        fresh_shell(&e, bin)
+            .unwrap()
+            .fix
+            .ends_with(" >> /etc/zdot/.zshenv")
+    );
+    e.set("SHELL", "/bin/bash");
+    assert!(
+        !fresh_shell(&e, bin)
+            .unwrap()
+            .cmd
+            .env
+            .iter()
+            .any(|(k, _)| k == "ZDOTDIR")
+    );
+
     let s = fresh_shell(&env(home, "/usr/local/bin/fish"), bin).unwrap();
     assert_eq!(s.how, "fish -c");
     assert_eq!(
         s.fix,
-        r#"mkdir -p ~/.config/fish/conf.d && echo 'fish_add_path "/p/bin"' >> ~/.config/fish/conf.d/propel.fish"#
+        r#"mkdir -p ~/.config/fish/conf.d && echo 'fish_add_path -g "/p/bin"' >> ~/.config/fish/conf.d/propel.fish"#
     );
 
     // bash -l reads .bash_profile, else .bash_login, else .profile.
@@ -101,6 +159,12 @@ fn fresh_shells() {
             .any(|(k, _)| k == "TMPDIR")
     );
 
+    // A quote in the path is quoted; what a profile line can't hold is said instead.
+    let s = fresh_shell(&env(home, "/bin/zsh"), Path::new("/o'b/bin")).unwrap();
+    assert_eq!(s.fix, r#"echo 'export PATH="/o'\''b/bin:$PATH"' >> ~/.zshenv"#);
+    let s = fresh_shell(&env(home, "/bin/zsh"), Path::new("/a$b/bin")).unwrap();
+    assert_eq!(s.fix, "add /a$b/bin to PATH in ~/.zshenv, quoting it by hand");
+
     // Unknown shells, and no SHELL or HOME: no check.
     assert!(fresh_shell(&env(home, "/bin/tcsh"), bin).is_none());
     assert!(fresh_shell(&env(home, "/"), bin).is_none());
@@ -113,23 +177,33 @@ fn fresh_shells() {
 }
 
 #[test]
+fn quoting() {
+    assert_eq!(quote("/a/b.c"), "/a/b.c");
+    assert_eq!(quote("a b"), "'a b'");
+    assert_eq!(quote("o'b"), r"'o'\''b'");
+}
+
+#[test]
 fn strips_only_ours() {
-    let ours = [posix_line(Path::new("/b")), plain_line(Path::new("/b"))];
-    let block = format!("\n# Propel\n{}\n", ours[0]);
+    let ours = |l: &str| line_dir(l) == Some("/b");
+    let line = posix_line(Path::new("/b"));
     // What the installer appended comes out exactly, whatever was there before.
     for before in ["", "a\n", "a\n\n", "a"] {
-        let after = strip(&format!("{before}{block}"), &ours).unwrap();
+        let after = strip(&format!("{before}{}", block(&line)), &ours).unwrap();
         let want = if before == "a" { "a\n" } else { before };
         assert_eq!(after, want, "{before:?}");
     }
     // A bare line (doctor's fix), CRLF, and others kept.
-    let text = format!("x\r\n{}\r\n# Propel\nexport PATH=\"/other:$PATH\"\ny\n", ours[1]);
+    let text = format!(
+        "x\r\n{}\r\n{MARKER}\nexport PATH=\"/other:$PATH\"\ny\n",
+        plain_line(Path::new("/b"))
+    );
     assert_eq!(
         strip(&text, &ours).unwrap(),
         "x\r\n# Propel\nexport PATH=\"/other:$PATH\"\ny\n"
     );
     // A comment alone, or a line that only contains ours, stays.
-    assert_eq!(strip(&format!("# Propel\n  {}\n", ours[1]), &ours), None);
+    assert_eq!(strip(&format!("# Propel\n  {line}\n"), &ours), None);
     assert_eq!(strip("", &ours), None);
 }
 
@@ -141,31 +215,41 @@ fn removes_lines_and_links() {
     let bin = d.path().join("root/bin");
     std::fs::create_dir_all(home.join(".local/bin")).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
-    let block = |l: String| format!("\n# Propel\n{l}\n");
     let w = |f: &str, s: &str| {
         let p = home.join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, s).unwrap();
     };
-    w(".zshenv", &block(posix_line(&bin)));
-    w(".zshrc", &format!("alias x=y\n{}", block(plain_line(&bin))));
+    w(".zshenv", &block(&posix_line(&bin)));
+    w(".zshrc", &format!("alias x=y\n{}", block(&plain_line(&bin))));
     w(".bashrc", "untouched\n");
-    w(".config/fish/conf.d/propel.fish", &block(fish_line(&bin)));
+    w(
+        FISH_FILE,
+        &block(r#"fish_add_path "PLACEHOLDER""#).replace("PLACEHOLDER", &bin.display().to_string()),
+    );
+    // install.sh's spelling of <bin> may differ: a doubled slash, a `.`, or a symlinked directory.
+    let alias = d.path().join("alias");
+    std::os::unix::fs::symlink(d.path().join("root"), &alias).unwrap();
+    let spelled = format!("{}//./bin", d.path().join("root").display());
+    w(".bash_profile", &block(&plain_line(Path::new(&spelled))));
+    w(".bash_login", &block(&posix_line(&alias.join("bin"))));
     // A dotfiles symlink is rewritten where it points, keeping its mode.
     let dotfiles = d.path().join("dotfiles/profile");
     std::fs::create_dir_all(dotfiles.parent().unwrap()).unwrap();
-    std::fs::write(&dotfiles, block(posix_line(&bin))).unwrap();
+    std::fs::write(&dotfiles, block(&posix_line(&bin))).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&dotfiles, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::os::unix::fs::symlink(&dotfiles, home.join(".profile")).unwrap();
-    // ZDOTDIR's .zshrc too.
+    // ZDOTDIR's files too.
     let zdot = d.path().join("zdot");
     std::fs::create_dir_all(&zdot).unwrap();
-    std::fs::write(zdot.join(".zshrc"), format!("z\n{}", block(posix_line(&bin)))).unwrap();
-    // Links: ours go, another's stays.
+    std::fs::write(zdot.join(".zshrc"), format!("z\n{}", block(&posix_line(&bin)))).unwrap();
+    std::fs::write(zdot.join(".zshenv"), block(&posix_line(&bin))).unwrap();
+    // Links: ours go (one through the symlinked root), another's stays.
     let lb = home.join(".local/bin");
     std::os::unix::fs::symlink(bin.join("propel"), lb.join("propel")).unwrap();
     std::os::unix::fs::symlink("/elsewhere/ppl", lb.join("ppl")).unwrap();
+    std::fs::write(bin.join("propel"), "").unwrap();
 
     let mut e = env(&home, "/bin/zsh");
     e.set("ZDOTDIR", &zdot);
@@ -175,16 +259,22 @@ fn removes_lines_and_links() {
     got.sort();
     let mut want = vec![
         home.join(".profile"),
+        home.join(".bash_profile"),
+        home.join(".bash_login"),
         home.join(".zshenv"),
         home.join(".zshrc"),
-        home.join(".config/fish/conf.d/propel.fish"),
+        home.join(FISH_FILE),
         zdot.join(".zshrc"),
+        zdot.join(".zshenv"),
     ];
     want.sort();
     assert_eq!(got, want);
     assert_eq!(r.links, [lb.join("propel")]);
-    assert!(!home.join(".zshenv").exists(), "emptied: removed");
-    assert!(!home.join(".config/fish/conf.d/propel.fish").exists());
+    // Emptied profiles stay (an empty .bash_profile still matters); fish's own file goes.
+    for f in [".zshenv", ".bash_profile", ".bash_login"] {
+        assert_eq!(std::fs::read_to_string(home.join(f)).unwrap(), "", "{f}");
+    }
+    assert!(!home.join(FISH_FILE).exists());
     assert_eq!(
         std::fs::read_to_string(home.join(".zshrc")).unwrap(),
         "alias x=y\n"
@@ -204,6 +294,10 @@ fn removes_lines_and_links() {
     assert!(lb.join("ppl").is_symlink());
     // Again: nothing left to take out.
     assert_eq!(remove(&e, &bin), Removed::default());
+
+    // A link spelled through the symlinked root is ours too.
+    std::os::unix::fs::symlink(alias.join("bin/propel"), lb.join("propel")).unwrap();
+    assert_eq!(remove(&e, &bin).links, [lb.join("propel")]);
 
     // ~/.local/bin as <bin> itself: its files are propel, not links to it.
     let r = remove(&e, &lb);
@@ -226,6 +320,7 @@ fn what_cant_be_changed_is_kept() {
     let bin = d.path().join("bin");
     let lb = home.join(".local/bin");
     std::fs::create_dir_all(&lb).unwrap();
+    std::fs::create_dir_all(home.join(".config/fish/conf.d")).unwrap();
     std::fs::write(home.join(".zshenv"), format!("x\n{}\n", plain_line(&bin))).unwrap();
     std::os::unix::fs::symlink(bin.join("ppl"), lb.join("ppl")).unwrap();
     let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
@@ -236,10 +331,16 @@ fn what_cant_be_changed_is_kept() {
     mode(&lb, 0o755);
     assert!(r.profiles.is_empty() && r.links.is_empty(), "{r:?}");
     assert_eq!(r.kept.len(), 2, "{:?}", r.kept);
-    // A profile emptied in a read-only directory can't be removed either.
-    std::fs::write(home.join(".zshenv"), format!("{}\n", plain_line(&bin))).unwrap();
-    mode(&home, 0o555);
+    // fish's emptied file in a read-only directory can't be removed either.
+    std::fs::write(home.join(FISH_FILE), block(&fish_line(&bin))).unwrap();
+    let conf = home.join(".config/fish/conf.d");
+    mode(&conf, 0o555);
     let r = remove(&env(&home, "/bin/zsh"), &bin);
-    mode(&home, 0o755);
+    mode(&conf, 0o755);
     assert_eq!(r.kept.len(), 1, "{r:?}");
+    assert!(r.kept[0].contains("propel.fish"), "{r:?}");
+    // A profile link that leads nowhere can't be rewritten.
+    std::fs::remove_file(home.join(".zshenv")).unwrap();
+    std::fs::remove_file(home.join(FISH_FILE)).unwrap();
+    assert!(rewrite(&home.join(".zshenv"), "x", false).is_err());
 }

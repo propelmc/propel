@@ -157,10 +157,12 @@ impl Runner for RealRunner {
         let mut child = c.spawn()?;
         let mut out = child.stdout.take().expect("piped stdout");
         let err = child.stderr.take().expect("piped stderr");
-        let stdout = std::thread::spawn(move || {
+        // Over a channel, so the wait for it keeps to the deadline.
+        let (otx, orx) = mpsc::channel();
+        std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = out.read_to_end(&mut buf);
-            buf
+            let _ = otx.send(buf);
         });
         let (tx, rx) = mpsc::channel();
         let stderr = std::thread::spawn(move || {
@@ -206,14 +208,20 @@ impl Runner for RealRunner {
             }
         }
         let status = child.wait()?;
-        // A killed child's grandchildren may hold the pipes open: don't wait on them then.
+        // A child's grandchildren may hold stdout open (a profile's `daemon &`) after it exits,
+        // and a killed child's may hold both: wait for them only until the deadline.
+        let stdout = if timed_out {
+            None
+        } else if let Some(d) = deadline {
+            orx.recv_timeout(d.saturating_duration_since(Instant::now())).ok()
+        } else {
+            orx.recv().ok()
+        };
+        timed_out |= stdout.is_none() && deadline.is_some();
         let (stdout, stderr) = if timed_out {
             (Vec::new(), Vec::new())
         } else {
-            (
-                stdout.join().unwrap_or_default(),
-                stderr.join().unwrap_or_default(),
-            )
+            (stdout.unwrap_or_default(), stderr.join().unwrap_or_default())
         };
         Ok(Output {
             code: if timed_out { None } else { status.code() },
@@ -311,6 +319,20 @@ mod tests {
             .run(&sh("exec 2>&-; sleep 0.1; exit 2"), &mut |_| {})
             .unwrap();
         assert_eq!(o.code, Some(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_grandchild_holding_stdout_is_waited_for_until_the_deadline() {
+        let t0 = Instant::now();
+        let o = RealRunner
+            .run(
+                &sh("sleep 5 2>/dev/null & echo hi").timeout(Duration::from_millis(300)),
+                &mut |_| {},
+            )
+            .unwrap();
+        assert!(o.timed_out);
+        assert!(t0.elapsed() < Duration::from_secs(4));
     }
 
     #[cfg(unix)]

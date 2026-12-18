@@ -189,11 +189,11 @@ fn all_takes_propel_off_path() {
     use crate::profiles::{fish_line, plain_line, posix_line};
     let t = two_modules();
     let bin = t.root().bin();
-    let home = t.dir.path().join("home");
+    let home = t.home();
     let lb = home.join(".local/bin");
     std::fs::create_dir_all(home.join(".config/fish/conf.d")).unwrap();
     std::fs::create_dir_all(&lb).unwrap();
-    let block = |l: String| format!("\n# Propel\n{l}\n");
+    let block = |l: String| crate::profiles::block(&l);
     std::fs::write(home.join(".zshenv"), block(posix_line(&bin))).unwrap();
     std::fs::write(home.join(".zshrc"), format!("mine\n{}", block(plain_line(&bin)))).unwrap();
     std::fs::write(
@@ -213,7 +213,7 @@ fn all_takes_propel_off_path() {
     let v = o.json();
     assert_eq!(v["profiles"].as_array().unwrap().len(), 3, "{v}");
     assert_eq!(v["links"], serde_json::json!([lb.join("propel"), lb.join("ppl")]));
-    assert!(!home.join(".zshenv").exists());
+    assert_eq!(std::fs::read_to_string(home.join(".zshenv")).unwrap(), "");
     assert!(!home.join(".config/fish/conf.d/propel.fish").exists());
     assert_eq!(std::fs::read_to_string(home.join(".zshrc")).unwrap(), "mine\n");
     assert_eq!(
@@ -224,7 +224,7 @@ fn all_takes_propel_off_path() {
     assert!(lb.join("other").exists());
 
     let t = two_modules();
-    let home = t.dir.path().join("home");
+    let home = t.home();
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join(".zshenv"), block(posix_line(&t.root().bin()))).unwrap();
     let lb = home.join(".local/bin");
@@ -252,7 +252,7 @@ fn path_entries_that_cant_be_removed_are_said_and_kept() {
         return;
     }
     let t = two_modules();
-    let lb = t.dir.path().join("home/.local/bin");
+    let lb = t.home().join(".local/bin");
     std::fs::create_dir_all(&lb).unwrap();
     std::os::unix::fs::symlink(t.root().bin().join("propel"), lb.join("propel")).unwrap();
     std::fs::set_permissions(&lb, std::fs::Permissions::from_mode(0o555)).unwrap();
