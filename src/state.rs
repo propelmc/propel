@@ -134,7 +134,7 @@ pub fn load(root: &Root) -> Result<Installed> {
                 "{} was written by a newer propel (schema version {n})",
                 path.display()
             ))
-            .with_hint("Update propel: run the installer again (https://propelmc.dev)"));
+            .with_hint("Update propel: run the installer again (https://github.com/propelmc/propel)"));
         }
         _ => {}
     }
@@ -364,6 +364,10 @@ mod tests {
         let e = load(&r).unwrap_err();
         assert_eq!(e.code, "env_unsupported");
         assert!(e.message.contains("newer propel"));
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("Update propel: run the installer again (https://github.com/propelmc/propel)")
+        );
     }
 
     #[test]
