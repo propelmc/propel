@@ -1,7 +1,8 @@
 use super::*;
-use std::ffi::OsString;
 
+#[cfg(unix)] // only fresh_shells, which is Unix-only
 fn env(home: &Path, shell: &str) -> Env {
+    use std::ffi::OsString;
     Env::from_pairs([
         ("HOME", home.as_os_str().to_owned()),
         ("SHELL", OsString::from(shell)),
@@ -80,6 +81,7 @@ fn posix_line_puts_bin_first_once() {
 }
 
 #[test]
+#[cfg(unix)] // Unix shell paths and quoting; Windows paths never reach a shell profile
 fn fresh_shells() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path();

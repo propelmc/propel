@@ -379,6 +379,7 @@ fn new_shell_says(say: impl Fn(&TestEnv) -> Output) -> TestEnv {
 }
 
 #[test]
+#[cfg(unix)] // simulates a Unix host: the temp paths must be Unix ones
 fn new_shells_find_propel() {
     let t = new_shell_says(|t| {
         let ours = t.root().bin().join("propel");
@@ -412,6 +413,7 @@ fn new_shells_find_propel() {
 }
 
 #[test]
+#[cfg(unix)] // simulates a Unix host: the temp paths must be Unix ones
 fn new_shells_that_dont_find_propel() {
     let t = new_shell_says(|_| Output::failed(1, ""));
     let bin = t.root().bin();
