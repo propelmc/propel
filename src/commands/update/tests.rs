@@ -193,6 +193,31 @@ fn updates_a_module_keeping_a_satisfying_engine() {
 }
 
 #[test]
+fn updates_box() {
+    let t = current();
+    let mut s = t.state();
+    t.installed_module(&mut s, "box", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    t.publish_module("box", "0.2.0", 1, "0.2.0", true);
+    let e = parse_target(Some("box"), &installed(None, &[])).unwrap_err();
+    assert!(e.message.contains("Propel Box isn't installed"), "{e:?}");
+    assert!(e.hint.unwrap().contains("Run 'propel install box'"));
+    let o = t.run(&["update", "box"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(o.out.contains("Propel Box 0.2.0 updated from 0.1.0"), "{}", o.out);
+    let s = t.state();
+    assert_eq!(s.modules["box"].version, "0.2.0");
+    assert_eq!(s.modules["dev"].version, "0.1.0", "only box is updated");
+    assert!(!t.root().module_version_dir("box", "0.1.0").exists());
+    assert!(
+        t.root()
+            .module_version_dir("box", "0.2.0")
+            .join("bin/propel-box")
+            .is_file()
+    );
+}
+
+#[test]
 fn updates_the_engine_to_the_newest_accepted() {
     let t = current();
     t.publish_engine("0.3.0", 1, true);

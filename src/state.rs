@@ -15,8 +15,8 @@
 //! - **Atomic:** written through a temp file in `<root>`, fsync, rename ([`crate::fsx::write_atomic`]).
 //! - **Corruption** fails cleanly, naming the file, with a repair hint ([`load`]). That
 //!   includes a name or version that would be joined into a path but isn't one `propel`
-//!   writes ([`check`]): a module key that isn't a module name (or is `engine`), a version
-//!   that isn't semver, an entry that isn't a plain relative path. A hand-edited state can't
+//!   writes ([`check`]): a module key that isn't a module name (or is reserved: `engine`,
+//!   `run`, a built-in), a version that isn't semver, an entry that isn't a plain relative path. A hand-edited state can't
 //!   make `install` or `uninstall` remove, or `propel` run, anything outside `<root>`.
 //! - [`clean_staging`] removes `<root>/staging/` leftovers of an interrupted command (called
 //!   under the root lock).
@@ -153,7 +153,7 @@ pub fn check(state: &Installed) -> Result<()> {
         }
     }
     for (name, m) in &state.modules {
-        if !valid_module_name(name) || name == crate::dispatch::BLOCKED {
+        if !valid_module_name(name) || crate::dispatch::reserved(name) {
             return Err(Error::invalid(format!("{name:?} is not a module name")));
         }
         validate_version(&m.version)?;
@@ -326,6 +326,8 @@ mod tests {
         for (from, to, why) in [
             (r#""dev": {"#, r#""..": {"#, "not a module name"),
             (r#""dev": {"#, r#""engine": {"#, "not a module name"),
+            (r#""dev": {"#, r#""run": {"#, "not a module name"),
+            (r#""dev": {"#, r#""help": {"#, "not a module name"),
             (
                 r#""version": "0.1.0","#,
                 r#""version": "../../..","#,

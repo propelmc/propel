@@ -17,12 +17,15 @@ Module docs (`//!` at the top of each `src/` file) are the reference; this is th
 ## Dispatch
 
 `propel <name> args…` (dispatch.rs): a built-in (`install`, `update`, `uninstall`, `config`,
-`doctor`, `version`, `help`) runs in-process; `engine` is refused; anything else is a module,
+`doctor`, `version`, `help`) runs in-process; `run` is `propel box run`, everything after it
+passed to the `box` module untouched (`propel run --help` is Box's help; without Box, `propel
+run` says to `propel install box`); `engine` is refused; anything else is a module,
 found as `PROPEL_MODULE_<NAME>`, then the installed one, then `propel-<name>` on `PATH`, and run
 with `exec` (Unix) or as a child that gets Ctrl-C itself (Windows). It receives `PROPEL_BIN`,
 `PROPEL_ENGINE`, `PROPEL_HOME` and, from the flags given before its name, `PROPEL_HOST`,
 `PROPEL_JSON`, `PROPEL_QUIET`, `PROPEL_VERBOSE`. The engine is `PROPEL_ENGINE`, else the managed
-one, else `propel-engine` on `PATH`.
+one, else `propel-engine` on `PATH`. The first-party modules are `dev` (`propelmc/propel-dev`)
+and `box` (`propelmc/propel-box`); `host` is reserved (manifest.rs).
 
 ## Releases and trust
 
@@ -31,7 +34,7 @@ its minisign signature and the per-target files, fetched through GitHub's unauth
 `releases/latest/download/` and `releases/download/v<version>/` redirects. `propel` verifies the
 manifest's signature with its compiled-in key before reading it, then each file's SHA-256 in
 `staging/` before moving it into place (manifest.rs). A manifest is signed with the trusted
-comment `<product> v<version> <asset>` (`minisign -t "propel-dev $TAG module.json"`): `propel`
+comment `<product> v<version> <asset>` (`minisign -t "propel-box $TAG module.json"`): `propel`
 refuses one whose comment names another asset or another release than the manifest's own
 version, so no signed manifest can stand in for another. The installers check `propel` against the
 release's `SHA256SUMS` (and its signature, when `minisign` is installed).

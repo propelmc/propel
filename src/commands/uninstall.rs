@@ -1,5 +1,6 @@
 //! `propel uninstall <module> [--all] [--force] [--yes]` (spec §3.4).
 //!
+//! `run` and `engine` are refused as `install` refuses them (`install::not_a_module`).
 //! Removing a module deletes `<root>/modules/<name>/` and its `installed.json` entry; projects
 //! (`propel.toml`, `.propel/`) are never touched. When no module remains (or with `--all`),
 //! `propel` asks (unless `--yes`; the answer defaults to no) whether to remove the runtime and
@@ -148,6 +149,9 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         txn.state.modules.keys().cloned().collect()
     } else {
         let name = a.module.clone().unwrap_or_default();
+        if let Some(e) = install::not_a_module(&name) {
+            return Err(e);
+        }
         if !txn.state.modules.contains_key(&name) {
             return Err(
                 Error::not_found(format!("{} isn't installed", manifest::title(&name)))

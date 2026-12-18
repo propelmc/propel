@@ -12,6 +12,13 @@
 //!    before its first release, "isn't available yet"); any other name the closest command as
 //!    a suggestion.
 //!
+//! **`run` is an alias** ([`RUN`]): `propel run <args...>` is `propel box run <args...>`, the
+//! `box` module ([`RUN_MODULE`], resolved as above) run with `run` put before the arguments,
+//! which are passed on untouched (`--help`, `--json` and `-- <cmd>` included: only global flags
+//! given *before* `run` are `propel`'s, as for any module). Without a `box` module it is
+//! "`propel run` requires the `box` module, run 'propel install box'". `run` is reserved: no
+//! module, `PROPEL_MODULE_RUN` or `propel-run` on `PATH` is ever run for it.
+//!
 //! **`engine` is blocked**: `propel engine ...` is `invalid_argument` ("unrecognized
 //! subcommand") whatever is on `PATH` or in `<root>/engine/`. The engine is an implementation
 //! detail, never a command.
@@ -41,7 +48,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The top-level commands `propel` owns.
+/// The top-level commands `propel` owns: no module can have their names.
 pub const BUILTINS: &[&str] = &[
     "install",
     "update",
@@ -50,9 +57,20 @@ pub const BUILTINS: &[&str] = &[
     "doctor",
     "version",
     "help",
+    RUN,
 ];
+/// `propel run …`: the alias for `propel box run …`.
+pub const RUN: &str = "run";
+/// The module `propel run` runs (as `<module> run …`).
+pub const RUN_MODULE: &str = "box";
 /// The name no module may have.
 pub const BLOCKED: &str = "engine";
+
+/// Whether `name` is `propel`'s own (a built-in, `run`, `engine`): never a module, an override
+/// (`PROPEL_MODULE_<NAME>`) or an entry of `installed.json`.
+pub fn reserved(name: &str) -> bool {
+    name == BLOCKED || BUILTINS.contains(&name)
+}
 
 /// The variables a module gets (and nothing else from `propel`).
 pub const HANDOFF_VARS: [&str; 7] = [
@@ -160,10 +178,7 @@ pub fn module_overrides(env: &Env) -> Vec<(String, String)> {
                 k.to_owned()
             };
             let name = upper.strip_prefix(OVERRIDE_PREFIX)?.to_ascii_lowercase();
-            let honored = valid_module_name(&name)
-                && name != BLOCKED
-                && !BUILTINS.contains(&name.as_str())
-                && override_var(&name) == upper;
+            let honored = valid_module_name(&name) && !reserved(&name) && override_var(&name) == upper;
             (honored && !v.is_empty()).then(|| (k.to_owned(), v.to_string_lossy().into_owned()))
         })
         .collect();
@@ -281,9 +296,19 @@ pub fn prepare(ctx: &Ctx, global: &Global, state: &Result<Installed>, args: &[Os
     let (name, rest) = args
         .split_first()
         .ok_or_else(|| Error::internal("a module without a name"))?;
+    if name == RUN {
+        let Some(bin) = resolve_module(ctx, state, RUN_MODULE)? else {
+            return Err(
+                Error::invalid(format!("`propel {RUN}` requires the `{RUN_MODULE}` module"))
+                    .with_hint(format!("Run 'propel install {RUN_MODULE}' to install it")),
+            );
+        };
+        // `args` is already `run <args...>`, as `propel-box` takes it.
+        return Ok(module_command(ctx, global, state, &bin, args));
+    }
     let lossy = name.to_string_lossy();
     let name = match name.to_str() {
-        Some(n) if valid_module_name(n) && n != BLOCKED && !BUILTINS.contains(&n) => n,
+        Some(n) if valid_module_name(n) && !reserved(n) => n,
         _ => return Err(unrecognized(&lossy, state.as_ref().ok())),
     };
     let Some(bin) = resolve_module(ctx, state, name)? else {
@@ -294,14 +319,25 @@ pub fn prepare(ctx: &Ctx, global: &Global, state: &Result<Installed>, args: &[Os
         }
         return Err(unrecognized(name, state.as_ref().ok()));
     };
+    Ok(module_command(ctx, global, state, &bin, rest))
+}
+
+/// `bin` run with `args`, handed the engine and the handoff environment.
+fn module_command(
+    ctx: &Ctx,
+    global: &Global,
+    state: &Result<Installed>,
+    bin: &ModuleBin,
+    args: &[OsString],
+) -> Command {
     let engine = resolve_engine(ctx, state.as_ref().ok());
-    Ok(command(
+    command(
         ctx,
         global,
         engine.as_ref().map(|e| e.path.as_path()),
         bin.path(),
-        rest,
-    ))
+        args,
+    )
 }
 
 /// Runs the module `args` names in place of this process. Returns only when it can't.

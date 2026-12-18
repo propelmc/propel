@@ -2,11 +2,14 @@
 //! `propel` overview ([`overview`]), styled as propel-dev's (spec §3.4, §3.5).
 //!
 //! `--help` lists two sections: **Commands**, one line per installed module (its `summary`
-//! from `installed.json`, or a one-line install hint when there is none), and **Platform**, the
-//! built-in commands. Any other first word is a module's (`external_subcommand`): everything
-//! after it is passed to the module verbatim (dispatch.rs).
+//! from `installed.json`, or a one-line install hint when there is none) and, once `box` is
+//! installed, `run` beneath it ([`RUN_ABOUT`]), and **Platform**, the built-in commands. The bare
+//! overview lists the same. Any other first word, `run` included, is a module's
+//! (`external_subcommand`): everything after it is passed to the module verbatim (dispatch.rs),
+//! so `propel run --help` is `propel box run --help`, never clap's.
 
 use crate::ctx::Ctx;
+use crate::dispatch;
 use crate::state::Installed;
 use crate::ui::{Style, Ui, clap_styles};
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -14,6 +17,8 @@ use std::ffi::OsString;
 
 pub const ABOUT: &str = "Propel: disposable Minecraft servers, one command for every module";
 pub const NO_MODULES: &str = "No modules installed yet. Run 'propel install dev' to get started.";
+/// `propel run`'s line, listed once the `box` module is installed.
+pub const RUN_ABOUT: &str = "Run a disposable server (short for 'propel box run')";
 
 /// The built-in commands with their one-line descriptions, in the order they are listed.
 pub const PLATFORM: [(&str, &str); 6] = [
@@ -70,7 +75,7 @@ pub enum Cmd {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct InstallArgs {
-    /// The modules to install (`dev`), optionally at a version (`dev@0.1.0`)
+    /// The modules to install (`dev`, `box`), optionally at a version (`box@0.1.0`)
     #[arg(required = true, value_name = "MODULE[@VERSION]")]
     pub modules: Vec<String>,
     /// Answer yes to every question (Linux: set up the runtime with sudo without asking)
@@ -124,16 +129,16 @@ pub struct ConfigArgs {
     pub idle_timeout: Option<String>,
 }
 
-/// The installed modules, with their summaries, sorted.
+/// The installed modules, with their summaries, sorted; `run` right after the module it runs.
 fn modules(state: Option<&Installed>) -> Vec<(String, String)> {
-    state
-        .map(|s| {
-            s.modules
-                .iter()
-                .map(|(n, m)| (n.clone(), m.summary.replace(['{', '}'], "")))
-                .collect()
-        })
-        .unwrap_or_default()
+    let mut out = Vec::new();
+    for (n, m) in state.iter().flat_map(|s| &s.modules) {
+        out.push((n.clone(), m.summary.replace(['{', '}'], "")));
+        if n == dispatch::RUN_MODULE {
+            out.push((dispatch::RUN.to_owned(), RUN_ABOUT.to_owned()));
+        }
+    }
+    out
 }
 
 /// The `--help` template: Commands (installed modules), Platform (built-ins), Options.
@@ -247,6 +252,41 @@ mod tests {
         assert!(o.out.contains("Commands:\n  a-very-long-name  Long\n  dev               Live development for Minecraft plugins x\n"), "{}", o.out);
         assert!(o.out.contains("  install           Install a Propel module\n"));
         assert!(!o.out.contains(NO_MODULES));
+    }
+
+    /// `run` is listed beneath `box` once Box is installed, in `--help` and the overview.
+    #[test]
+    fn run_is_listed_with_box() {
+        let t = TestEnv::new();
+        assert!(!t.run(&["--help"]).out.contains(RUN_ABOUT));
+        let mut s = Installed::default();
+        s.modules.insert(
+            "dev".into(),
+            crate::testkit::module_state("0.1.0", "Live development"),
+        );
+        t.save_state(&s);
+        assert!(!t.run(&["--help"]).out.contains("  run  "));
+        s.modules.insert(
+            "box".into(),
+            crate::testkit::module_state("0.1.0", "Disposable servers"),
+        );
+        t.save_state(&s);
+        let o = t.run(&["--help"]);
+        assert!(
+            o.out.contains(&format!(
+                "Commands:\n  box        Disposable servers\n  run        {RUN_ABOUT}\n  dev        Live development\n\nPlatform:\n"
+            )),
+            "{}",
+            o.out
+        );
+        let o = t.run(&[]);
+        assert!(
+            o.out.contains(&format!(
+                "  ➜  box  Disposable servers\n  ➜  run  {RUN_ABOUT}\n  ➜  dev  Live development\n\n  ➜  install"
+            )),
+            "{}",
+            o.out
+        );
     }
 
     #[test]

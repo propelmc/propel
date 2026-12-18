@@ -39,7 +39,23 @@ fn specs() {
     );
     assert!(parse_spec("engine").unwrap_err().message.contains("not a module"));
     let e = parse_spec("devv").unwrap_err();
-    assert_eq!(e.hint.as_deref(), Some("The modules you can install: dev"));
+    assert_eq!(e.hint.as_deref(), Some("The modules you can install: dev, box"));
+    assert_eq!(
+        parse_spec("box@0.1.0").unwrap(),
+        Spec {
+            known: manifest::known("box").unwrap(),
+            version: Some("0.1.0".into())
+        }
+    );
+    // `run` is the alias for `box run`, not a module of its own.
+    let e = parse_spec("run").unwrap_err();
+    assert_eq!(e.code, "invalid_argument");
+    assert!(
+        e.message.contains("`propel run` is short for `propel box run`"),
+        "{}",
+        e.message
+    );
+    assert_eq!(e.hint.as_deref(), Some("Run 'propel install box' to install it"));
     // Propel Host is reserved, not released.
     let e = parse_spec("host").unwrap_err();
     assert_eq!(e.code, "not_found");
@@ -329,6 +345,114 @@ fn pinned_versions() {
     let o = t.run(&["install", "dev@9.9.9", "--yes"]);
     assert_eq!(o.code, 10);
     assert!(o.err.contains("404"), "{}", o.err);
+}
+
+/// Propel Box installs like Propel Dev: from `propelmc/propel-box`, its `module.json` signed as
+/// `propel-box v0.1.0 module.json`, its archive checked against the manifest's SHA-256.
+#[test]
+fn installs_box() {
+    let t = TestEnv::new();
+    t.publish_engine("0.2.0", 1, true);
+    t.publish_module("box", "0.1.0", 1, "0.2.0", true);
+    t.engine_ok();
+    t.fake_tool("sudo");
+    let o = t.run(&["install", "box", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(o.out.contains("✓  Propel Box 0.1.0 installed"), "{}", o.out);
+    assert!(o.out.contains("➜  Next  propel box --help"), "{}", o.out);
+    let m = &t.state().modules["box"];
+    assert_eq!(
+        (m.version.as_str(), m.entry.as_str()),
+        ("0.1.0", "bin/propel-box")
+    );
+    assert!(
+        t.root()
+            .module_version_dir("box", "0.1.0")
+            .join("bin/propel-box")
+            .is_file()
+    );
+    let reqs = t.server.requests();
+    for want in [
+        "/propelmc/propel-box/releases/latest/download/module.json",
+        "/propelmc/propel-box/releases/latest/download/module.json.minisig",
+        "/propelmc/propel-box/releases/download/v0.1.0/propel-box-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    ] {
+        assert!(reqs.iter().any(|r| r.contains(want)), "{want}: {reqs:?}");
+    }
+    // The signature's trusted comment is Box's own.
+    let sig = String::from_utf8(
+        crate::http::Http::default()
+            .get(
+                &t.server
+                    .url("/propelmc/propel-box/releases/download/v0.1.0/module.json.minisig"),
+                crate::http::SMALL_LIMIT,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        sig.contains("trusted comment: propel-box v0.1.0 module.json"),
+        "{sig}"
+    );
+
+    // A tampered archive is refused and leaves nothing behind.
+    let t2 = TestEnv::new();
+    t2.publish_engine("0.2.0", 1, true);
+    t2.publish_module("box", "0.1.0", 1, "0.2.0", true);
+    t2.engine_ok();
+    t2.fake_tool("sudo");
+    t2.server.publish(
+        "propelmc/propel-box",
+        "0.1.0",
+        "propel-box-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+        b"tampered".to_vec(),
+    );
+    let o = t2.run(&["install", "box", "--yes"]);
+    assert_eq!(o.code, 10, "{o:?}");
+    assert!(o.err.contains("is corrupt"), "{}", o.err);
+    assert!(!t2.root().module_dir("box").exists());
+    assert!(!t2.root().installed_json().exists());
+}
+
+/// Box installed after Dev shares Dev's engine: no engine download, no second setup; both
+/// modules recorded, both runnable.
+#[test]
+fn box_shares_devs_engine() {
+    let t = published();
+    t.publish_module("box", "0.1.0", 1, "0.2.0", true);
+    assert_eq!(t.run(&["install", "dev", "--yes"]).code, 0);
+    t.system_engine("0.2.0");
+    t.publish_engine("0.3.0", 1, true);
+    let before = (t.server.requests().len(), t.runner.engine_calls().len());
+    let o = t.run(&["install", "box"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let fetched = &t.server.requests()[before.0..];
+    assert!(!fetched.iter().any(|r| r.contains("engine")), "{fetched:?}");
+    assert!(
+        !t.runner.engine_calls()[before.1..]
+            .iter()
+            .any(|c| c.contains("setup")),
+        "{:?}",
+        t.runner.engine_calls()
+    );
+    let s = t.state();
+    assert_eq!(s.engine.as_ref().unwrap().active, "0.2.0");
+    assert_eq!(s.modules.keys().collect::<Vec<_>>(), ["box", "dev"]);
+    // Both in one go, on a fresh machine: one engine.
+    let t = published();
+    t.publish_module("box", "0.1.0", 1, "0.2.0", true);
+    let o = t.run(&["install", "dev", "box", "--yes", "--json"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let v = o.json();
+    assert_eq!(v["modules"][0]["name"], "dev");
+    assert_eq!(v["modules"][1]["name"], "box");
+    let engine_downloads = t
+        .server
+        .requests()
+        .iter()
+        .filter(|r| r.contains("propel-engine-"))
+        .count();
+    assert_eq!(engine_downloads, 1, "{:?}", t.server.requests());
 }
 
 #[test]

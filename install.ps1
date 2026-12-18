@@ -2,7 +2,7 @@
 #
 # Installs `propel` (and its `ppl` alias) on Windows, then the Propel modules named:
 #
-#   & ([scriptblock]::Create((irm https://propelmc.dev/install.ps1))) dev
+#   & ([scriptblock]::Create((irm https://propelmc.dev/install.ps1))) dev   # or box
 #   irm https://propelmc.dev/install.ps1 | iex          # propel alone
 #
 # 1. Downloads propel-x86_64-pc-windows-msvc.exe and the release's SHA256SUMS, and checks the

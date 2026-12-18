@@ -180,6 +180,119 @@ fn installs_and_runs_a_module() {
     assert_eq!(v["engine"]["version"], "0.2.0");
 }
 
+/// `propel run <args...>` execs `propel-box run <args...>`: every argument as given (one per
+/// line here), the handoff from the flags before `run`, the module's exit code.
+#[cfg(unix)]
+#[test]
+fn run_is_box_run() {
+    let t = TestEnv::new();
+    let (code, _, err) = run(&mut propel(&t), &["run", "--eula"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`propel run` requires the `box` module"), "{err}");
+    assert!(err.contains("Run 'propel install box' to install it"), "{err}");
+    let (code, _, err) = run(&mut propel(&t), &["box", "ls"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`propel box` is not installed"), "{err}");
+    assert!(err.contains("Run 'propel install box' to install it"), "{err}");
+
+    path_script(
+        &t,
+        "propel-box",
+        "for a in \"$@\"; do echo \"arg: $a\"; done; env | grep '^PROPEL_' | grep -v FAKE | sort; exit 9",
+    );
+    let (code, out, err) = run(
+        &mut propel(&t),
+        &[
+            "--quiet",
+            "-v",
+            "run",
+            "paper@1.21.4#123",
+            "--eula",
+            "--json",
+            "--exec",
+            "say hi",
+            "--expect",
+            "^hi$",
+            "--",
+            "--foo",
+            "",
+        ],
+    );
+    assert_eq!(code, 9, "{err}");
+    let args: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("arg: ")).collect();
+    assert_eq!(
+        args,
+        [
+            "run",
+            "paper@1.21.4#123",
+            "--eula",
+            "--json",
+            "--exec",
+            "say hi",
+            "--expect",
+            "^hi$",
+            "--",
+            "--foo",
+            ""
+        ],
+        "{out}"
+    );
+    for v in ["PROPEL_QUIET=1", "PROPEL_VERBOSE=1"] {
+        assert!(out.lines().any(|l| l == v), "{v}: {out}");
+    }
+    assert!(!out.contains("PROPEL_JSON"), "--json after `run` is box's: {out}");
+
+    // --help is box run's, not propel's; so is `propel help run`.
+    for argv in [&["run", "--help"][..], &["help", "run"]] {
+        let (_, out, _) = run(&mut propel(&t), argv);
+        assert!(out.starts_with("arg: run\narg: --help\n"), "{argv:?}: {out}");
+    }
+
+    // A developer's build wins over PATH.
+    let marker = t.dir.path().join("dev-box");
+    write_exe(&marker, "#!/bin/sh\necho \"dev build: $*\"\n");
+    let (code, out, _) = run(
+        propel(&t).env("PROPEL_MODULE_BOX", &marker),
+        &["run", "-q", "--", "sh", "-c", "exit 3"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "dev build: run -q -- sh -c exit 3\n");
+}
+
+/// `propel install box`, then `propel run` and `propel box` run the installed module.
+#[cfg(unix)]
+#[test]
+fn installs_box_and_runs_it() {
+    let t = TestEnv::new();
+    publish_script_engine(&t, "0.2.0");
+    t.publish_module("box", "0.1.0", 1, "0.2.0", true);
+    let mac = |c: &mut Command| {
+        c.env("PROPEL_FAKE_OS", "macos")
+            .env("PROPEL_FAKE_ARCH", "aarch64");
+    };
+    let mut c = propel(&t);
+    mac(&mut c);
+    let (code, out, err) = run(&mut c, &["install", "box"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Propel Box 0.1.0 installed"), "{out}");
+    for (argv, want) in [
+        (
+            &["run", "--eula", "--", "--foo"][..],
+            "box 0.1.0 run --eula -- --foo\n",
+        ),
+        (&["box", "ls", "--json"], "box 0.1.0 ls --json\n"),
+    ] {
+        let mut c = propel(&t);
+        mac(&mut c);
+        let (code, out, err) = run(&mut c, argv);
+        assert_eq!((code, out.as_str()), (0, want), "{argv:?}: {err}");
+    }
+    let mut c = propel(&t);
+    mac(&mut c);
+    let (_, out, _) = run(&mut c, &["--help"]);
+    assert!(out.contains("  box  ") && out.contains("  run  "), "{out}");
+}
+
 #[test]
 fn downloads_fail_cleanly() {
     let t = TestEnv::new();
@@ -199,14 +312,18 @@ fn downloads_fail_cleanly() {
     assert_eq!(v["error"]["code"], "download_failed");
     let msg = v["error"]["message"].as_str().unwrap();
     assert!(msg.contains(&url), "{msg}");
-    assert!(!msg.contains("404"), "a connection error, not an answer: {msg}");
+    // Not "404": the port may contain it.
+    assert!(
+        !msg.contains("HTTP 404"),
+        "a connection error, not an answer: {msg}"
+    );
     assert!(!Path::new(&t.root().installed_json()).exists());
 
     // The same from a release server that answers 404.
     let t = TestEnv::new();
     let (code, _, err) = run(&mut propel(&t), &["install", "dev", "--yes", "--json"]);
     assert_eq!(code, 10, "{err}");
-    assert!(err.contains("404"), "{err}");
+    assert!(err.contains("HTTP 404"), "{err}");
 }
 
 /// `propel update cli` end to end, against the release scripts' cli.json (tests/common). On
@@ -251,6 +368,17 @@ fn self_update_replaces_the_running_binary() {
     for n in names {
         assert!(!bin.join(format!("{n}.old")).exists(), "{n}.old");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_runs_box_for_run() {
+    let t = TestEnv::new();
+    let p = t.path_dir().join("propel-box.cmd");
+    std::fs::write(&p, "@echo off\r\necho box %*\r\nexit /b 4\r\n").unwrap();
+    let (code, out, err) = run(&mut propel(&t), &["run", "--eula", "a"]);
+    assert_eq!(code, 4, "{err}");
+    assert_eq!(out.trim(), "box run --eula a");
 }
 
 #[cfg(windows)]

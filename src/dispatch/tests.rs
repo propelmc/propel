@@ -396,3 +396,161 @@ fn a_module_that_cant_start() {
     assert_eq!(e.code, "env_unsupported");
     assert!(e.message.starts_with("can't run"), "{}", e.message);
 }
+
+/// `propel run <args...>` is `propel-box run <args...>`, every argument untouched.
+#[test]
+fn run_is_box_run() {
+    let t = TestEnv::new();
+    let mut s = installed(Some("0.2.0"), &[]);
+    t.installed_module(&mut s, "box", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    let box_bin = t.root().module_version_dir("box", "0.1.0").join("bin/propel-box");
+    let argv = [
+        "purpur@26.2#2618",
+        "--help",
+        "--eula",
+        "--json",
+        "-q",
+        "-v",
+        "--host",
+        "h",
+        "--exec",
+        "say hi",
+        "--expect",
+        "^hi$",
+        "--",
+        "--foo",
+        "",
+        "a b",
+    ];
+    let c = prepare(
+        &t.ctx(),
+        &global(),
+        &Ok(s.clone()),
+        &os(&[&["run"][..], &argv].concat()),
+    )
+    .unwrap();
+    assert_eq!(Path::new(c.get_program()), box_bin);
+    let mut want = os(&["run"]);
+    want.extend(os(&argv));
+    assert_eq!(c.get_args().collect::<Vec<_>>(), want);
+    let names: Vec<&OsStr> = c.get_envs().map(|(k, _)| k).collect();
+    assert_eq!(names.len(), 7);
+    for k in HANDOFF_VARS {
+        assert!(names.contains(&OsStr::new(k)), "{k}");
+    }
+    let engine = c
+        .get_envs()
+        .find(|(k, _)| *k == "PROPEL_ENGINE")
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(Path::new(engine), t.root().engine_exe("0.2.0", &t.platform));
+    // Bare `propel run` is `propel-box run`.
+    let c = prepare(&t.ctx(), &global(), &Ok(s), &os(&["run"])).unwrap();
+    assert_eq!(c.get_args().collect::<Vec<_>>(), ["run"]);
+
+    // In-process: global flags before `run` are propel's (handed off), flags after it box's.
+    let o = t.run(&["--quiet", "-vv", "run", "--json", "--help", "--", "--foo"]);
+    assert!(o.err.contains(crate::testkit::EXEC_RECORDED), "{}", o.err);
+    let h = t.handoffs();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].program, box_bin);
+    assert_eq!(h[0].args, os(&["run", "--json", "--help", "--", "--foo"]));
+    let env = |k: &str| h[0].env.iter().find(|(n, _)| n == k).unwrap().1.clone();
+    assert_eq!(env("PROPEL_QUIET"), Some("1".into()));
+    assert_eq!(env("PROPEL_VERBOSE"), Some("2".into()));
+    assert_eq!(env("PROPEL_JSON"), None, "`--json` after `run` is box's");
+    // `propel help run` is box run's own help.
+    t.run(&["help", "run"]);
+    assert_eq!(t.handoffs()[1].args, os(&["run", "--help"]));
+    t.run(&["run", "--help"]);
+    assert_eq!(t.handoffs()[2].args, os(&["run", "--help"]));
+}
+
+/// `propel run` finds `box` as `propel box` does: the override, the installed module, PATH.
+#[test]
+fn run_resolves_box_like_any_module() {
+    let mut t = TestEnv::new();
+    let none = installed(None, &[]);
+    let on_path = t.fake_tool("propel-box");
+    let c = prepare(&t.ctx(), &global(), &Ok(none.clone()), &os(&["run", "x"])).unwrap();
+    assert_eq!(c.get_program(), on_path.as_os_str());
+    assert_eq!(c.get_args().collect::<Vec<_>>(), ["run", "x"]);
+    let mut s = installed(None, &[]);
+    t.installed_module(&mut s, "box", "0.1.0", "0.2.0");
+    let c = prepare(&t.ctx(), &global(), &Ok(s.clone()), &os(&["run"])).unwrap();
+    assert!(c.get_program().to_string_lossy().contains("modules"));
+    let dev_build = t.dir.path().join("build/propel-box");
+    write_exe(&dev_build, "");
+    t.env.set("PROPEL_MODULE_BOX", &dev_build);
+    let c = prepare(&t.ctx(), &global(), &Ok(s.clone()), &os(&["run"])).unwrap();
+    assert_eq!(c.get_program(), dev_build.as_os_str());
+    // A broken override is an error, not a fallback.
+    t.env.set("PROPEL_MODULE_BOX", t.dir.path().join("missing"));
+    let e = prepare(&t.ctx(), &global(), &Ok(s.clone()), &os(&["run"])).unwrap_err();
+    assert_eq!(e.code, "env_unsupported");
+    assert!(e.message.contains("PROPEL_MODULE_BOX="), "{}", e.message);
+    // Installed, but its program is gone.
+    t.env.remove("PROPEL_MODULE_BOX");
+    std::fs::remove_dir_all(t.root().module_dir("box")).unwrap();
+    let e = prepare(&t.ctx(), &global(), &Ok(s), &os(&["run"])).unwrap_err();
+    assert_eq!(e.code, "not_found");
+    assert!(e.hint.unwrap().contains("propel install box"));
+}
+
+#[test]
+fn run_without_box() {
+    let mut t = TestEnv::new();
+    // `run` is reserved: no module or override of that name is ever run for it.
+    t.fake_tool("propel-run");
+    let fake = t.dir.path().join("run-mod");
+    write_exe(&fake, "");
+    t.env.set("PROPEL_MODULE_RUN", &fake);
+    let e = prepare(&t.ctx(), &global(), &Ok(installed(None, &[])), &os(&["run", "x"])).unwrap_err();
+    assert_eq!(e.code, "invalid_argument");
+    assert_eq!(e.message, "`propel run` requires the `box` module");
+    assert_eq!(e.hint.as_deref(), Some("Run 'propel install box' to install it"));
+    assert!(module_overrides(&t.ctx().env).is_empty());
+    let o = t.run(&["run", "--help"]);
+    assert_eq!(o.code, 2, "{o:?}");
+    assert!(
+        o.err.contains("`propel run` requires the `box` module"),
+        "{}",
+        o.err
+    );
+    assert!(
+        o.err.contains("Run 'propel install box' to install it"),
+        "{}",
+        o.err
+    );
+    assert!(t.handoffs().is_empty());
+    let o = t.run(&["--json", "run"]);
+    assert_eq!(o.err_json()["error"]["code"], "invalid_argument");
+    // A typo suggests it.
+    let o = t.run(&["runn"]);
+    assert!(o.err.contains("did you mean `propel run`?"), "{}", o.err);
+}
+
+/// `propel box ...` is the box module: dispatched when there, else the install hint.
+#[test]
+fn box_is_a_first_party_module() {
+    let t = TestEnv::new();
+    let o = t.run(&["box", "ls"]);
+    assert_eq!(o.code, 2, "{o:?}");
+    assert!(o.err.contains("`propel box` is not installed"), "{}", o.err);
+    assert!(
+        o.err.contains("Run 'propel install box' to install it"),
+        "{}",
+        o.err
+    );
+    let mut s = installed(None, &[]);
+    t.installed_module(&mut s, "box", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    t.run(&["-q", "box", "prune", "--all", "--json"]);
+    let h = t.handoffs();
+    assert_eq!(h[0].args, os(&["prune", "--all", "--json"]));
+    assert!(h[0].env.contains(&("PROPEL_QUIET".into(), Some("1".into()))));
+    let o = t.run(&["boxx"]);
+    assert!(o.err.contains("did you mean `propel box`?"), "{}", o.err);
+}

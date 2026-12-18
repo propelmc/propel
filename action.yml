@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # setup-propel: the front door for Minecraft plugin CI (`uses: propelmc/propel@v1`). Installs
-# `propel` with this action's own install.sh, then `propel install <modules> --yes`, which
-# downloads the Propel runtime and sets it up (`--ci`: the KVM udev rule, the socket-activated
-# service), and gives the runner user the service's socket and API token through POSIX ACLs.
-# Later steps run `propel dev run [-- <test command>]`.
+# `propel` with this action's own install.sh, then `propel install <modules> --yes` (Propel Box,
+# `box`, by default), which downloads the Propel runtime and sets it up (`--ci`: the KVM udev
+# rule, the socket-activated service), and gives the runner user the service's socket and API
+# token through POSIX ACLs. Later steps build the plugin with any build tool and run a disposable
+# server with `propel run` (short for `propel box run`), optionally around a test command:
 #
 #   - uses: propelmc/propel@v1
-#     with:
-#       modules: dev
-#   - run: propel dev run -- ./gradlew test
+#   - run: ./gradlew build
+#   - run: propel run paper@1.21.4 --eula --plugin build/libs/my-plugin.jar -- ./gradlew test
+#
+# `modules: dev box` (spaces, commas or lines; `box@0.1.0` pins a release) installs more modules;
+# they share one runtime.
 name: setup-propel
 description: >-
   Install Propel (disposable Paper Minecraft servers restored from snapshots) and its modules on a
-  Linux KVM runner, ready for `propel dev run`.
+  Linux KVM runner, ready for `propel run`.
 author: Propel contributors
 branding:
   icon: zap
@@ -21,9 +24,11 @@ branding:
 
 inputs:
   modules:
-    description: The Propel modules to install, separated by spaces (`dev`, `dev@0.1.0`).
+    description: >-
+      The Propel modules to install, separated by spaces, commas or newlines (`box`, `box dev`,
+      `box@0.1.0`); empty installs `propel` alone.
     required: false
-    default: dev
+    default: box
   version:
     description: The `propel` release to install (e.g. `0.1.0`), or `latest`.
     required: false
@@ -91,16 +96,19 @@ runs:
         # $GITHUB_PATH for later steps.
         sh "$GITHUB_ACTION_PATH/install.sh"
         propel=${PROPEL_HOME:-$HOME/.propel}/bin/propel
-        read -ra mods <<< "$MODULES"
+        # Spaces, commas or newlines (a `|` block) separate modules; `read -d ''` reads them all
+        # and returns 1 at the end of its input.
+        read -ra mods -d '' <<< "${MODULES//,/ }" || true
         if [ "${#mods[@]}" -gt 0 ]; then
           "$propel" install "${mods[@]}" --yes
         fi
+        echo "modules=${mods[*]}" >> "$GITHUB_OUTPUT"
         "$propel" version --json > "$RUNNER_TEMP/propel-version.json"
         echo "version=$(jq -r .cli.version "$RUNNER_TEMP/propel-version.json")" >> "$GITHUB_OUTPUT"
         echo "engine-version=$(jq -r '.engine.version // ""' "$RUNNER_TEMP/propel-version.json")" >> "$GITHUB_OUTPUT"
 
     - name: grant the runner user access
-      if: inputs.grant-access == 'true' && inputs.modules != ''
+      if: inputs.grant-access == 'true' && steps.install.outputs.modules != ''
       shell: bash
       run: |
         set -euo pipefail

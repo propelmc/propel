@@ -3,7 +3,8 @@
 #
 # Installs `propel` (and its `ppl` alias), then the Propel modules named as arguments:
 #
-#   curl -fsSL https://propelmc.dev/install.sh | sh -s -- dev
+#   curl -fsSL https://propelmc.dev/install.sh | sh -s -- dev     # Propel Dev
+#   curl -fsSL https://propelmc.dev/install.sh | sh -s -- box     # Propel Box (`propel run`)
 #
 # 1. Picks this machine's build (Linux x86_64/aarch64, static; macOS on Apple silicon).
 # 2. Downloads it and the release's SHA256SUMS, and checks the binary against it. With
