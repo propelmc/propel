@@ -53,7 +53,7 @@ Every platform command supports `--json` (single JSON object on stdout; progress
 Run disposable Minecraft servers directly in plugin CI on GitHub's x64 `ubuntu-latest` KVM runners:
 
 ```yaml
-- uses: propelmc/propel@v0.1.0      # installs `propel` + `box` (default)
+- uses: propelmc/propel@v0.1.1      # installs `propel` + `box` (default)
 - run: ./gradlew build
 - run: propel run paper@1.21.4 --eula --plugin build/libs/my-plugin.jar -- ./gradlew test
 ```

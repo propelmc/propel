@@ -35,7 +35,10 @@ mod sh {
         c.arg(repo_file("install.sh"))
             .env("PROPEL_INSTALL_BASE", t.server.url(""))
             .env("PROPEL_INSTALL_PUBKEY", key_line(&t.keys.public))
-            .env("SHELL", "/bin/bash");
+            .env("SHELL", "/bin/bash")
+            // A terminal's locale: macOS's /bin/sh (bash 3.2) then reads a multibyte character
+            // right after `$name` as part of the name (`set -u`: unbound variable).
+            .env("LC_ALL", "C.UTF-8");
         c
     }
 

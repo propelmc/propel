@@ -3,8 +3,8 @@
 #
 # Installs `propel` (and its `ppl` alias), then the Propel modules named as arguments:
 #
-#   curl -fsSL https://propelmc.dev/install.sh | sh -s -- dev     # Propel Dev
-#   curl -fsSL https://propelmc.dev/install.sh | sh -s -- box     # Propel Box (`propel run`)
+#   curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- dev     # Propel Dev
+#   curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- box     # Propel Box (`propel run`)
 #
 # 1. Picks this machine's build (Linux x86_64/aarch64, static; macOS on Apple silicon).
 # 2. Downloads it and the release's SHA256SUMS, and checks the binary against it. With
@@ -64,7 +64,7 @@ target() {
       [ "$arch" = aarch64 ] || die "Propel needs a Mac with Apple silicon"
       echo aarch64-apple-darwin
       ;;
-    MINGW* | MSYS* | CYGWIN*) die "on Windows, install Propel from PowerShell: irm https://propelmc.dev/install.ps1 | iex" ;;
+    MINGW* | MSYS* | CYGWIN*) die "on Windows, install Propel from PowerShell: irm https://raw.githubusercontent.com/propelmc/propel/main/install.ps1 | iex" ;;
     *) die "Propel doesn't support $os" ;;
   esac
 }
@@ -156,7 +156,7 @@ main() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/propel-install.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   trap 'rm -rf "$tmp"; exit 130' INT TERM
-  say "Downloading propel for $t…"
+  say "Downloading propel for ${t}…"
   fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" || die "couldn't download $url/SHA256SUMS"
   if command -v minisign > /dev/null 2>&1; then
     fetch "$url/SHA256SUMS.minisig" "$tmp/SHA256SUMS.minisig" || die "couldn't download SHA256SUMS.minisig"
