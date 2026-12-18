@@ -162,21 +162,25 @@ fn front_door_file(name: &OsStr, os: Os) -> bool {
 /// door's files. Not a directory shared with other programs (`~/.local/bin`, `/usr/local/bin`),
 /// whose PATH entries are its users' too.
 pub fn is_propel_bin(bin: &Path, os: Os) -> bool {
-    let Ok(entries) = std::fs::read_dir(bin) else {
-        return false;
-    };
-    let mut propel = false;
-    for e in entries {
-        let Ok(e) = e else {
-            return false;
-        };
-        let name = e.file_name();
+    doors_in(bin, os).is_some_and(|[propel, _]| propel)
+}
+
+/// Which front doors (`[propel, ppl]`) `bin` holds when it holds nothing but the front door's
+/// files, names compared as `os` compares them; `None` when it holds anything else or can't
+/// be read.
+fn doors_in(bin: &Path, os: Os) -> Option<[bool; 2]> {
+    let doors = front_doors(os);
+    let mut found = [false; 2];
+    for e in std::fs::read_dir(bin).ok()? {
+        let name = e.ok()?.file_name();
         if !front_door_file(&name, os) {
-            return false;
+            return None;
         }
-        propel |= same_name(&name, front_doors(os)[0], os);
+        for (seen, door) in found.iter_mut().zip(doors) {
+            *seen |= same_name(&name, door, os);
+        }
     }
-    propel
+    Some(found)
 }
 
 /// The Propel home the program `exe`, run by `euid`, is installed in, by the layout the
@@ -202,12 +206,7 @@ fn installed_root(exe: &Path, os: Os, euid: Option<u32>) -> Option<PathBuf> {
     }
     #[cfg(not(unix))]
     let _ = euid;
-    let both = || {
-        doors
-            .iter()
-            .all(|n| std::fs::symlink_metadata(bin.join(n)).is_ok())
-    };
-    let ours = root.join("installed.json").is_file() || is_propel_bin(bin, os) && both();
+    let ours = root.join("installed.json").is_file() || doors_in(bin, os) == Some([true, true]);
     ours.then(|| root.to_path_buf())
 }
 
