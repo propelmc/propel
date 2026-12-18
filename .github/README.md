@@ -16,7 +16,7 @@ refuses to run while its comment says `PLACEHOLDER`. At M5:
 1. Generate the release key pair offline (`minisign -G`), and store the secret key file's
    contents as the `MINISIGN_SECRET_KEY` Actions secret (and its password, if any, as
    `MINISIGN_PASSWORD`) in every repository that publishes releases (`propelmc/propel`,
-   `propelmc/engine`, `propelmc/propel-dev`).
+   `propelmc/engine`, `propelmc/propel-dev`, `propelmc/propel-box`).
 2. Replace `minisign.pub` with the public key file (`untrusted comment: Propel release key`),
    and the key line in `install.sh` and `install.ps1`; `cargo test` fails until all three agree.
 3. Commit the same `minisign.pub` to the engine and module repositories, whose release workflows

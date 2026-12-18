@@ -3,9 +3,10 @@
 ## What This Is
 
 `propel` (alias `ppl`) is Propel's front door: one small static Rust binary that installs,
-updates and dispatches to Propel's modules (`propel dev …`, later `propel host …`) and manages the
-one Propel runtime (`propel-engine`, from `propelmc/engine`) they share. It has no hypervisor,
-daemon or JVM code: the engine does the machine work, a module its product's.
+updates and dispatches to Propel's modules (`propel dev …`, `propel box …` with its alias
+`propel run …`, later `propel host …`) and manages the one Propel runtime (`propel-engine`, from
+`propelmc/engine`) they share. It has no hypervisor, daemon or JVM code: the engine does the
+machine work, a module its product's.
 
 - `docs/design.md`: layout, dispatch, the release manifests and the trust model, in brief.
 - `install.sh` / `install.ps1`: the installers; `action.yml`: the GitHub Action for plugin CI.
@@ -46,6 +47,8 @@ Each is a rule whose violation is a bug; the named module's docs and tests hold 
 
 - **`engine` is never a module** (`dispatch.rs`): `propel engine …` is a usage error whatever is on
   PATH, in `<root>/engine/` or in `PROPEL_MODULE_ENGINE`.
+- **`propel run …` is `propel box run …`** (`dispatch.rs`): every argument after `run` goes to
+  the `box` module untouched (`--help` too); `run` is reserved, never a module of its own.
 - **The engine stays behind the front door** (`engine.rs::translate`): no user-facing text names
   `propel-engine`, `propel vm` or `propel setup`; the engine's remedies come out as `propel`
   commands.

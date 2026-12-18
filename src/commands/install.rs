@@ -1,8 +1,8 @@
 //! `propel install <module>[@<version>]... [--yes]` (spec §3.4), and the lifecycle steps
 //! `propel update` shares:
 //!
-//! 1. The module must be a released first-party one (`dev`; `host` is reserved and says it
-//!    isn't available yet); its `module.json` (latest, or tag `v<version>`) is fetched and its
+//! 1. The module must be a released first-party one (`dev`, `box`; `host` is reserved and says
+//!    it isn't available yet); its `module.json` (latest, or tag `v<version>`) is fetched and its
 //!    signature verified.
 //! 2. The solver (solver.rs) checks it against the installed modules and decides about the
 //!    engine: an active engine that fits stays (keep-if-satisfied); else the latest release is
@@ -69,6 +69,12 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
         return Err(Error::invalid(
             "`engine` is not a module: Propel installs its runtime by itself",
         ));
+    }
+    if name == crate::dispatch::RUN {
+        return Err(
+            Error::invalid("`run` is not a module: `propel run` is short for `propel box run`")
+                .with_hint("Run 'propel install box' to install it"),
+        );
     }
     let known = manifest::known(name)
         .ok_or_else(|| {

@@ -122,7 +122,9 @@ impl Server {
     }
 
     /// A signed manifest `asset` in release `version`, the latest one when `latest`; its trusted
-    /// comment is `test v<version> <asset>`, as a release workflow signs it.
+    /// comment is `<product> v<version> <asset>`, as the release workflows sign it (the product
+    /// is the repository's name: `propel-dev`, `propel-box`, `propel`, but `propel-engine` for
+    /// `propelmc/engine`).
     pub fn publish_signed(
         &self,
         keys: &Keys,
@@ -132,7 +134,9 @@ impl Server {
         body: Vec<u8>,
         latest: bool,
     ) {
-        let sig = keys.sign_as(&body, &format!("test v{version} {asset}"));
+        let name = repo.rsplit_once('/').map_or(repo, |(_, n)| n);
+        let product = if name == "engine" { "propel-engine" } else { name };
+        let sig = keys.sign_as(&body, &format!("{product} v{version} {asset}"));
         self.publish(repo, version, asset, body);
         self.publish(repo, version, &format!("{asset}.minisig"), sig.into_bytes());
         if latest {

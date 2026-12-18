@@ -47,15 +47,11 @@ pub fn main_entry() -> u8 {
     }
 }
 
-/// `propel help <module>` is the module's own `--help`.
+/// `propel help <module>` is the module's own `--help` (`propel help run`: `propel box run`'s).
 fn rewrite_help(args: Vec<OsString>) -> Vec<OsString> {
+    let passed_on = |n: &str| (n == dispatch::RUN || !dispatch::BUILTINS.contains(&n)) && !n.starts_with('-');
     match args.get(1..3) {
-        Some([help, name])
-            if help == "help"
-                && name
-                    .to_str()
-                    .is_some_and(|n| !dispatch::BUILTINS.contains(&n) && !n.starts_with('-')) =>
-        {
+        Some([help, name]) if help == "help" && name.to_str().is_some_and(passed_on) => {
             vec![args[0].clone(), name.clone(), "--help".into()]
         }
         _ => args,
@@ -187,6 +183,10 @@ mod tests {
         assert_eq!(
             rewrite_help(["propel", "help", "dev"].map(OsString::from).to_vec()),
             ["propel", "dev", "--help"]
+        );
+        assert_eq!(
+            rewrite_help(["propel", "help", "run"].map(OsString::from).to_vec()),
+            ["propel", "run", "--help"]
         );
         for keep in [
             &["propel", "help", "install"][..],

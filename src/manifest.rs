@@ -8,7 +8,8 @@
 //!   signatures are refused.
 //! - The signature's trusted comment (signed too) names the release and the asset:
 //!   `<product> v<version> <asset>` (`propel v0.1.0 cli.json`, `propel-engine v0.2.0
-//!   engine.json`, `propel-dev v0.1.0 module.json`: `minisign -t "<product> $TAG <asset>"`).
+//!   engine.json`, `propel-dev v0.1.0 module.json`, `propel-box v0.1.0 module.json`:
+//!   `minisign -t "<product> $TAG <asset>"`).
 //!   Its last word must be the asset fetched and the word before it `v` + the manifest's own
 //!   version, so one signed manifest can't stand in for another (an `engine.json` uploaded as
 //!   `cli.json`) or for another release of itself.
@@ -47,12 +48,19 @@ pub struct Known {
     pub released: bool,
 }
 
-/// The first-party registry (spec §4.2). `host` is reserved for Propel Host, not out yet.
+/// The first-party registry (spec §4.2): `dev` (Propel Dev) and `box` (Propel Box, also
+/// `propel run`); `host` is reserved for Propel Host, not out yet.
 pub const MODULES: &[Known] = &[
     Known {
         name: "dev",
         repo: "propelmc/propel-dev",
         title: "Propel Dev",
+        released: true,
+    },
+    Known {
+        name: "box",
+        repo: "propelmc/propel-box",
+        title: "Propel Box",
         released: true,
     },
     Known {
@@ -426,9 +434,14 @@ mod tests {
     #[test]
     fn registry() {
         assert_eq!(known("dev").unwrap().repo, "propelmc/propel-dev");
+        assert_eq!(known("box").unwrap().repo, "propelmc/propel-box");
         assert_eq!(known("host").unwrap().repo, "propelmc/propel-host");
         assert!(known("engine").is_none());
+        assert!(known("run").is_none(), "`run` is an alias, not a module");
         assert_eq!(title("dev"), "Propel Dev");
+        assert_eq!(title("box"), "Propel Box");
+        assert_eq!(released_names(), ["dev", "box"]);
+        assert!(known("box").unwrap().available().is_ok());
         assert_eq!(title("x"), "propel x");
     }
 
@@ -744,6 +757,62 @@ mod tests {
                 .message
                 .contains("404")
         );
+    }
+
+    /// Propel Box's release, signed as its workflow signs it (`propel-box v0.1.0 module.json`),
+    /// is admitted; Propel Dev's manifest in Box's release is not.
+    #[test]
+    fn box_releases_are_verified() {
+        let s = Server::start();
+        let k = Keys::generate();
+        let http = Http::default();
+        let base = s.url("");
+        let r = Releases {
+            base: &base,
+            pubkey: &k.public,
+            http: &http,
+        };
+        let b = known("box").unwrap();
+        let body = module_json()
+            .replace(r#""name":"dev""#, r#""name":"box""#)
+            .replace("propel-dev", "propel-box");
+        s.publish(b.repo, "0.1.0", "module.json", body.clone().into_bytes());
+        s.publish(
+            b.repo,
+            "0.1.0",
+            "module.json.minisig",
+            k.sign_as(body.as_bytes(), "propel-box v0.1.0 module.json")
+                .into_bytes(),
+        );
+        s.latest(b.repo, "0.1.0", &["module.json", "module.json.minisig"]);
+        let m = r.module(b, None).unwrap();
+        assert_eq!((m.name.as_str(), m.entry.as_str()), ("box", "bin/propel-box"));
+        assert_eq!(r.module(b, Some("0.1.0")).unwrap().version, "0.1.0");
+        assert!(
+            s.requests()
+                .iter()
+                .any(|q| q.contains("/propelmc/propel-box/releases/latest/download/module.json"))
+        );
+        // Signed for another release of Box.
+        s.publish(
+            b.repo,
+            "0.1.0",
+            "module.json.minisig",
+            k.sign_as(body.as_bytes(), "propel-box v0.0.9 module.json")
+                .into_bytes(),
+        );
+        assert!(r.module(b, None).unwrap_err().message.contains("release v0.0.9"));
+        // Dev's manifest, properly signed, in Box's release.
+        s.publish_signed(
+            &k,
+            b.repo,
+            "0.1.0",
+            "module.json",
+            module_json().into_bytes(),
+            true,
+        );
+        let e = r.module(b, None).unwrap_err();
+        assert!(e.message.contains(r#"is for "dev", not "box""#), "{}", e.message);
     }
 
     #[test]

@@ -31,6 +31,30 @@ fn removes_one_of_several_modules() {
 }
 
 #[test]
+fn removes_box_keeping_dev_and_the_runtime() {
+    let t = two_modules();
+    let mut s = t.state();
+    t.installed_module(&mut s, "box", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    let o = t.run(&["uninstall", "box"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(o.out.contains("✓  Removed Propel Box"), "{}", o.out);
+    assert!(!t.root().module_dir("box").exists());
+    let s = t.state();
+    assert_eq!(s.modules.keys().collect::<Vec<_>>(), ["dev", "host"]);
+    assert!(s.engine.is_some());
+    assert!(t.runner.calls().is_empty());
+    // `propel run` goes with it.
+    let o = t.run(&["run", "--eula"]);
+    assert_eq!(o.code, 2, "{o:?}");
+    assert!(
+        o.err.contains("`propel run` requires the `box` module"),
+        "{}",
+        o.err
+    );
+}
+
+#[test]
 fn the_last_module_takes_the_runtime_with_yes() {
     let t = two_modules();
     let o = t.run(&["uninstall", "dev", "--json"]);

@@ -77,6 +77,20 @@ mod sh {
             format!("\n# Propel\nexport PATH=\"{}:$PATH\"\n", bin.display())
         );
 
+        // The Box one-liner on the same machine: Box beside Dev, on the same runtime.
+        t.publish_module("box", "0.1.0", 1, "0.2.0", true);
+        let mut c = install_sh(&t);
+        c.env("PROPEL_FAKE_OS", "macos")
+            .env("PROPEL_FAKE_ARCH", "aarch64");
+        let (code, out, err) = run(&mut c, &["box"]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(out.contains("Propel Box 0.1.0 installed"), "{out}");
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(t.root().installed_json()).unwrap()).unwrap();
+        let mods: Vec<&String> = state["modules"].as_object().unwrap().keys().collect();
+        assert_eq!(mods, ["box", "dev"]);
+        assert_eq!(state["engine"]["active"], "0.2.0");
+
         // Again: the profile isn't touched twice; no modules: the next step is suggested.
         let (code, _, err) = run(&mut install_sh(&t), &[]);
         assert_eq!(code, 0, "{err}");
