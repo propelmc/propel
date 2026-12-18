@@ -1,45 +1,64 @@
 # Propel
 
-`propel` (or `ppl`) is the one command for the Propel Minecraft platform: it installs Propel's
-modules, keeps them and the Propel runtime they share up to date, and runs them.
+**Instant, snapshot-native Minecraft servers** for live plugin development, CI testing, bug repros, and coding agents.
 
+Propel boots a Paper/Purpur Minecraft server once, snapshots its full memory and disk state, and restores isolated instances in **~60–90 ms**. One lightweight `propel` (`ppl`) CLI manages Propel's modules and the shared runtime underneath.
+
+> **Early preview (`0.x`):** Propel is under active development and breaking changes are expected prior to `1.0`.
+
+## Quick Start
+
+Install `propel` together with the module you need (or install both — they share one runtime):
+
+**macOS & Linux**
 ```sh
-curl -fsSL https://propelmc.dev/install.sh | sh -s -- dev       # macOS, Linux (or: -- box)
+# Interactive live plugin development (`propel dev`)
+curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- dev
+
+# Disposable, scriptable servers for CI, bug repros & agents (`propel run` / `propel box`)
+curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- box
 ```
 
+**Windows (PowerShell)**
 ```powershell
-& ([scriptblock]::Create((irm https://propelmc.dev/install.ps1))) dev   # Windows
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/propelmc/propel/main/install.ps1))) dev
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/propelmc/propel/main/install.ps1))) box
 ```
 
-The modules are Propel Dev (`dev`: live plugin development) and Propel Box (`box`: disposable,
-scriptable servers for CI, bug repros and coding agents). They share one Propel runtime.
+## Capabilities
+
+| Module / Repo | Command | What it does |
+|---|---|---|
+| **[Propel Dev](https://github.com/propelmc/propel-dev)** | `propel dev` | Interactive live development loop for Minecraft plugins — watches your project, hot-patches method bodies or swaps into a fresh server in milliseconds without kicking players, and scaffolds new projects with `propel dev new`. |
+| **[Propel Box](https://github.com/propelmc/propel-box)** | `propel run` / `propel box` | Disposable, scriptable Minecraft servers ("Docker-for-Minecraft") — run console assertions (`--exec`/`--expect`) or wrap any test framework (`-- ./gradlew test`, Mineflayer, pytest) with automatic cleanup and snapshot caching. |
+| **[Propel Engine](https://github.com/propelmc/engine)** | *(managed automatically)* | Snapshot-native Firecracker microVM / gVisor execution runtime and `/v1` HTTP API consumed by Propel modules and third-party integrations. |
+
+## CLI Commands
 
 ```text
-propel install dev        # a module (and the Propel runtime it needs)
-propel dev --help         # a module's own commands
-propel run …              # short for `propel box run …`: a disposable server
-propel update [--check]   # modules, the runtime and propel itself
-propel config --memory 8  # memory for Propel's servers (macOS)
-propel doctor             # what's wrong, and how to fix it
-propel version
-propel uninstall dev      # --all: Propel and everything it downloaded
+propel install dev|box    # install a module (and the shared runtime it needs)
+propel dev                # live plugin development loop (see `propel dev --help`)
+propel run …              # short for `propel box run …`: run a disposable server
+propel update [--check]   # update modules, the runtime, and `propel` itself
+propel config --memory 8  # adjust runtime resource limits (macOS)
+propel doctor             # diagnose setup issues across platform, runtime, and modules
+propel version            # show installed versions
+propel uninstall dev      # remove a module (`--all`: remove Propel and cached data)
 ```
 
-Every command takes `--json` (one JSON object on stdout; progress lines, then errors as
-`{"error": {…}}`, on stderr), `-q` and `-v`. Propel lives in `~/.propel`
-(`%LOCALAPPDATA%\propel` on Windows; `PROPEL_HOME` moves it).
+Every platform command supports `--json` (single JSON object on stdout; progress and structured errors on stderr), `-q`, and `-v`. Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows; override with `PROPEL_HOME`).
 
 ## GitHub Actions
 
+Run disposable Minecraft servers directly in plugin CI on GitHub's x64 `ubuntu-latest` KVM runners:
+
 ```yaml
-- uses: propelmc/propel@v1          # installs Propel Box (`modules: box`, the default)
+- uses: propelmc/propel@v0.1.0      # installs `propel` + `box` (default)
 - run: ./gradlew build
 - run: propel run paper@1.21.4 --eula --plugin build/libs/my-plugin.jar -- ./gradlew test
 ```
 
-Any build tool or test framework works: `propel run` starts the server, runs the command
-after `--` against it and stops the server. Use `strategy.matrix` for several Paper versions. See
-[action.yml](action.yml). It needs a Linux runner with KVM (GitHub's x64 `ubuntu-latest`).
+Any build tool or test framework works: `propel run` restores a fresh server, exports `PROPEL_SERVER_ADDR` / `PROPEL_SERVER_HOST` / `PROPEL_SERVER_PORT` to the command after `--`, and tears the server down on exit. Use `strategy.matrix` to test multiple server versions in parallel. See [action.yml](action.yml).
 
 ## Developing
 

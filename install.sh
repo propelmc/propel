@@ -26,7 +26,7 @@ set -eu
 repo=propelmc/propel
 base=${PROPEL_INSTALL_BASE:-https://github.com}
 # Propel's release key (.github/minisign.pub; a test keeps the two equal).
-pubkey=${PROPEL_INSTALL_PUBKEY:-RWSW/U5hBC3JaXCLFFKD3rn/xzFEklS9x0yxHKzCKHE1aqvJxOxi8X9F}
+pubkey=${PROPEL_INSTALL_PUBKEY:-RWT1Uznh1jR5gcQ29DPmp8sloKb5vH1SIYJGImrHURvnh+ochnm10cdg}
 
 # The look of `propel`'s own lines (src/ui.rs): colors on a terminal with NO_COLOR unset or empty.
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then

@@ -20,7 +20,7 @@ param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Modules = @())
 
 $Repo = 'propelmc/propel'
 # Propel's release key (.github/minisign.pub; a test keeps the two equal).
-$PubKey = if ($env:PROPEL_INSTALL_PUBKEY) { $env:PROPEL_INSTALL_PUBKEY } else { 'RWSW/U5hBC3JaXCLFFKD3rn/xzFEklS9x0yxHKzCKHE1aqvJxOxi8X9F' }
+$PubKey = if ($env:PROPEL_INSTALL_PUBKEY) { $env:PROPEL_INSTALL_PUBKEY } else { 'RWT1Uznh1jR5gcQ29DPmp8sloKb5vH1SIYJGImrHURvnh+ochnm10cdg' }
 
 # Thrown, not `exit`: under `irm | iex`, exit would close the user's PowerShell window.
 function Fail([string]$Message) {
