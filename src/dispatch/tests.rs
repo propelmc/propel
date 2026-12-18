@@ -430,7 +430,7 @@ fn run_is_box_run() {
         &os(&[&["run"][..], &argv].concat()),
     )
     .unwrap();
-    assert_eq!(c.get_program(), box_bin.as_os_str());
+    assert_eq!(Path::new(c.get_program()), box_bin);
     let mut want = os(&["run"]);
     want.extend(os(&argv));
     assert_eq!(c.get_args().collect::<Vec<_>>(), want);

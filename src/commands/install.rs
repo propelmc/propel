@@ -60,21 +60,29 @@ pub struct Spec {
     pub version: Option<String>,
 }
 
+/// The refusal for `engine` and `run`, which name no module (install, update and uninstall).
+pub fn not_a_module(name: &str) -> Option<Error> {
+    use crate::dispatch::{BLOCKED, RUN, RUN_MODULE};
+    if name == BLOCKED {
+        return Some(Error::invalid(
+            "`engine` is not a module: Propel installs its runtime by itself",
+        ));
+    }
+    (name == RUN).then(|| {
+        Error::invalid(format!(
+            "`{RUN}` is not a module: `propel {RUN}` is short for `propel {RUN_MODULE} {RUN}`"
+        ))
+        .with_hint(format!("Run 'propel install {RUN_MODULE}' to install it"))
+    })
+}
+
 pub fn parse_spec(s: &str) -> Result<Spec> {
     let (name, version) = match s.split_once('@') {
         Some((n, v)) => (n, Some(v.strip_prefix('v').unwrap_or(v))),
         None => (s, None),
     };
-    if name == crate::dispatch::BLOCKED {
-        return Err(Error::invalid(
-            "`engine` is not a module: Propel installs its runtime by itself",
-        ));
-    }
-    if name == crate::dispatch::RUN {
-        return Err(
-            Error::invalid("`run` is not a module: `propel run` is short for `propel box run`")
-                .with_hint("Run 'propel install box' to install it"),
-        );
+    if let Some(e) = not_a_module(name) {
+        return Err(e);
     }
     let known = manifest::known(name)
         .ok_or_else(|| {

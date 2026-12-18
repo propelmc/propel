@@ -11,8 +11,8 @@
 #   - run: ./gradlew build
 #   - run: propel run paper@1.21.4 --eula --plugin build/libs/my-plugin.jar -- ./gradlew test
 #
-# `modules: dev box` (spaces or commas; `box@0.1.0` pins a release) installs more modules; they
-# share one runtime.
+# `modules: dev box` (spaces, commas or lines; `box@0.1.0` pins a release) installs more modules;
+# they share one runtime.
 name: setup-propel
 description: >-
   Install Propel (disposable Paper Minecraft servers restored from snapshots) and its modules on a
@@ -25,8 +25,8 @@ branding:
 inputs:
   modules:
     description: >-
-      The Propel modules to install, separated by spaces or commas (`box`, `box dev`, `box@0.1.0`);
-      empty installs `propel` alone.
+      The Propel modules to install, separated by spaces, commas or newlines (`box`, `box dev`,
+      `box@0.1.0`); empty installs `propel` alone.
     required: false
     default: box
   version:
@@ -96,7 +96,9 @@ runs:
         # $GITHUB_PATH for later steps.
         sh "$GITHUB_ACTION_PATH/install.sh"
         propel=${PROPEL_HOME:-$HOME/.propel}/bin/propel
-        read -ra mods <<< "${MODULES//,/ }"
+        # Spaces, commas or newlines (a `|` block) separate modules; `read -d ''` reads them all
+        # and returns 1 at the end of its input.
+        read -ra mods -d '' <<< "${MODULES//,/ }" || true
         if [ "${#mods[@]}" -gt 0 ]; then
           "$propel" install "${mods[@]}" --yes
         fi

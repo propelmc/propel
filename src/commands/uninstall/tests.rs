@@ -283,6 +283,19 @@ fn modules_that_arent_installed() {
     assert!(o.err.contains("propel version"));
     let o = t.run(&["uninstall"]);
     assert_eq!(o.code, 2, "a module or --all is required");
+    // `run` and `engine` are refused as install refuses them, not "isn't installed".
+    let o = t.run(&["uninstall", "run"]);
+    assert_eq!(o.code, 2, "{o:?}");
+    assert!(
+        o.err.contains("`propel run` is short for `propel box run`"),
+        "{}",
+        o.err
+    );
+    assert!(o.err.contains("Run 'propel install box'"), "{}", o.err);
+    let o = t.run(&["uninstall", "engine"]);
+    assert_eq!(o.code, 2, "{o:?}");
+    assert!(o.err.contains("`engine` is not a module"), "{}", o.err);
+    assert_eq!(t.state().modules.len(), 2, "nothing is removed");
 }
 
 #[test]

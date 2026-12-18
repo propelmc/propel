@@ -66,6 +66,12 @@ pub const RUN_MODULE: &str = "box";
 /// The name no module may have.
 pub const BLOCKED: &str = "engine";
 
+/// Whether `name` is `propel`'s own (a built-in, `run`, `engine`): never a module, an override
+/// (`PROPEL_MODULE_<NAME>`) or an entry of `installed.json`.
+pub fn reserved(name: &str) -> bool {
+    name == BLOCKED || BUILTINS.contains(&name)
+}
+
 /// The variables a module gets (and nothing else from `propel`).
 pub const HANDOFF_VARS: [&str; 7] = [
     "PROPEL_BIN",
@@ -172,10 +178,7 @@ pub fn module_overrides(env: &Env) -> Vec<(String, String)> {
                 k.to_owned()
             };
             let name = upper.strip_prefix(OVERRIDE_PREFIX)?.to_ascii_lowercase();
-            let honored = valid_module_name(&name)
-                && name != BLOCKED
-                && !BUILTINS.contains(&name.as_str())
-                && override_var(&name) == upper;
+            let honored = valid_module_name(&name) && !reserved(&name) && override_var(&name) == upper;
             (honored && !v.is_empty()).then(|| (k.to_owned(), v.to_string_lossy().into_owned()))
         })
         .collect();
@@ -300,14 +303,12 @@ pub fn prepare(ctx: &Ctx, global: &Global, state: &Result<Installed>, args: &[Os
                     .with_hint(format!("Run 'propel install {RUN_MODULE}' to install it")),
             );
         };
-        let args: Vec<OsString> = std::iter::once(OsString::from(RUN))
-            .chain(rest.iter().cloned())
-            .collect();
-        return Ok(module_command(ctx, global, state, &bin, &args));
+        // `args` is already `run <args...>`, as `propel-box` takes it.
+        return Ok(module_command(ctx, global, state, &bin, args));
     }
     let lossy = name.to_string_lossy();
     let name = match name.to_str() {
-        Some(n) if valid_module_name(n) && n != BLOCKED && !BUILTINS.contains(&n) => n,
+        Some(n) if valid_module_name(n) && !reserved(n) => n,
         _ => return Err(unrecognized(&lossy, state.as_ref().ok())),
     };
     let Some(bin) = resolve_module(ctx, state, name)? else {
