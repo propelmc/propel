@@ -50,7 +50,7 @@ propel update [--check]   # update modules, the runtime, and `propel` itself
 propel config --memory 8  # adjust runtime resource limits (macOS)
 propel doctor             # diagnose setup issues across platform, runtime, and modules
 propel version            # show installed versions
-propel uninstall dev      # remove a module (`--all`: remove Propel and cached data)
+propel uninstall dev      # remove a module and its cache (`--all`: remove Propel and cached data)
 ```
 
 Every platform command supports `--json` (single JSON object on stdout; progress and structured errors on stderr), `-q`, and `-v`. Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows). To put it elsewhere, set `PROPEL_HOME` when you run the installer; `propel` then finds that home from where it is installed, so new shells don't need `PROPEL_HOME` set, and a `PROPEL_HOME` that is set still wins.

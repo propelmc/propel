@@ -1,10 +1,10 @@
 //! `propel uninstall <module> [--all] [--force] [--yes]` (spec §3.4).
 //!
 //! `run` and `engine` are refused as `install` refuses them (`install::not_a_module`).
-//! Removing a module deletes `<root>/modules/<name>/` and its `installed.json` entry; projects
-//! (`propel.toml`, `.propel/`) are never touched. When no module remains (or with `--all`),
-//! `propel` asks (unless `--yes`; the answer defaults to no) whether to remove the runtime and
-//! its cached snapshots too.
+//! Removing a module deletes `<root>/modules/<name>/`, its cache (`Known::cache`) and its
+//! `installed.json` entry; projects (`propel.toml`, `.propel/`) are never touched. When no module
+//! remains (or with `--all`), `propel` asks (unless `--yes`; the answer defaults to no) whether to
+//! remove the runtime and its cached snapshots too.
 //!
 //! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
 //! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
@@ -16,8 +16,9 @@
 //! a state claiming a runtime that no longer runs.
 //!
 //! `--all` then removes what `propel` put in `<root>`, and nothing else there: `installed.json`,
-//! `staging/`, `bin/propel` and `bin/ppl` (with Windows' `.old` copies) and the `.lock`; the
-//! `bin/`, `modules/` and `engine/` directories and `<root>` itself only when that leaves them
+//! `staging/`, any known module's cache, `bin/propel` and `bin/ppl` (with Windows' `.old` copies),
+//! the `.lock` and, once no runtime is left to take it, the runtime's own lock; the `bin/`,
+//! `modules/`, `engine/` and `lima/` directories and `<root>` itself only when that leaves them
 //! empty (a `PROPEL_HOME` shared with other tools keeps their files). On Windows the running
 //! `propel.exe` can't be deleted: it is left, and said so. On Unix it first takes out the PATH
 //! entries `install.sh` made, and only those (`profiles::remove`: the profile lines for
@@ -120,9 +121,16 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
     } else {
         profiles::remove(&ctx.env, ctx.runner.as_ref(), &bin)
     };
-    for p in [root.installed_json(), root.staging()] {
+    // Of modules removed earlier too.
+    let caches = manifest::MODULES.iter().filter_map(|m| root.module_cache(m));
+    for p in caches.chain([root.installed_json(), root.staging()]) {
         if let Err(e) = fsx::remove_all(&p) {
             kept.push(e.message);
+        }
+    }
+    if resolve_engine(ctx, None).is_none() {
+        for p in root.runtime_locks() {
+            let _ = std::fs::remove_file(p);
         }
     }
     let mut in_use = Vec::new();
@@ -140,7 +148,7 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
         }
     }
     // Only empty: a shared PROPEL_HOME keeps other tools' files.
-    for d in [&bin, &root.modules(), &root.engines()] {
+    for d in [&bin, &root.modules(), &root.engines(), &root.lima()] {
         let _ = std::fs::remove_dir(d);
     }
     if in_use.is_empty() {
@@ -240,6 +248,18 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         fsx::remove_all(&ctx.root.module_dir(n))?;
         txn.state.modules.remove(n);
         txn.save(ctx)?;
+        let cache = manifest::known(n).and_then(|m| ctx.root.module_cache(m));
+        // `--all` removes every module's, below.
+        if let Some(c) = cache.filter(|_| !a.all)
+            && let Err(e) = fsx::remove_all(&c)
+        {
+            r.ui.warning(&format!(
+                "Couldn't remove what {} kept: {}",
+                manifest::title(n),
+                e.message
+            ));
+            kept.push(e.message);
+        }
         r.ui.success(&format!("Removed {}", manifest::title(n)), None);
     }
     if last && !remove_runtime_too && txn.state.engine.is_some() {
