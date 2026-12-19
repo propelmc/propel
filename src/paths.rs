@@ -112,6 +112,24 @@ impl Root {
         self.modules().join(name)
     }
 
+    /// What module `name` keeps between runs (Propel Dev's `dev-cache`): its own to fill, and gone
+    /// with it.
+    pub fn module_cache(&self, name: &str) -> PathBuf {
+        self.0.join(format!("{name}-cache"))
+    }
+
+    /// The runtime's VM on macOS, and Lima's files.
+    pub fn lima(&self) -> PathBuf {
+        self.0.join("lima")
+    }
+
+    /// The locks the runtime's client side holds while it works with its VM (on macOS, on Windows),
+    /// which it never removes itself.
+    pub fn runtime_locks(&self) -> [PathBuf; 2] {
+        const LOCK: &str = ".propel-bridge.lock";
+        [self.lima().join(LOCK), self.0.join(LOCK)]
+    }
+
     pub fn module_version_dir(&self, name: &str, version: &str) -> PathBuf {
         self.module_dir(name).join(version)
     }

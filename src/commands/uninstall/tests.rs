@@ -183,6 +183,36 @@ fn all_removes_propel() {
     assert!(!o.out.contains("PATH"), "nothing to take off it: {}", o.out);
 }
 
+/// What modules and the runtime leave in the root goes too, and so the root itself.
+#[test]
+fn all_leaves_no_cache_and_no_lock() {
+    let t = two_modules();
+    let root = t.root().path().to_path_buf();
+    let write = |p: &str| {
+        let p = root.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    };
+    // A module removed alone takes its own cache, and nobody else's.
+    write("dev-cache/blobs/ab");
+    write("box-cache/x");
+    assert_eq!(t.run(&["uninstall", "dev"]).code, 0);
+    assert!(!root.join("dev-cache").exists() && root.join("box-cache").exists());
+
+    // One from before that was so.
+    write("dev-cache/plugins.json");
+    write("lima/.propel-bridge.lock");
+    write(".propel-bridge.lock");
+    let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(o.json()["kept"], serde_json::json!([]));
+    let left = |d: &std::path::Path| -> Vec<_> {
+        let rd = std::fs::read_dir(d).into_iter().flatten();
+        rd.map(|e| e.unwrap().file_name()).collect()
+    };
+    assert!(left(&root).is_empty(), "{:?}", left(&root));
+}
+
 #[cfg(unix)]
 #[test]
 fn all_takes_propel_off_path() {
