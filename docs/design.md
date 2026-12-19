@@ -56,9 +56,10 @@ back and, when the previous one had been set up, its setup runs again (commands/
 ## Removal
 
 `uninstall` removes the runtime before the modules (a refusal over running servers keeps
-everything) and only the runtime `propel` installed. `--all` removes what `propel` put in
-`<root>` (`installed.json`, `staging/`, `bin/propel`, `bin/ppl`, `.lock`), and its directories
-only when that leaves them empty, so a shared `PROPEL_HOME` keeps other files
+everything) and only the runtime `propel` installed. A module's cache goes with it. `--all`
+removes what `propel` put in `<root>` (`installed.json`, `staging/`, the modules' caches,
+`bin/propel`, `bin/ppl`, `.lock` and, with no runtime left, the runtime's lock), and its
+directories only when that leaves them empty, so a shared `PROPEL_HOME` keeps other files
 (commands/uninstall.rs), and on Unix the PATH entries `install.sh` made (profiles.rs).
 
 ## PATH

@@ -1,10 +1,10 @@
 //! `propel uninstall <module> [--all] [--force] [--yes]` (spec §3.4).
 //!
 //! `run` and `engine` are refused as `install` refuses them (`install::not_a_module`).
-//! Removing a module deletes `<root>/modules/<name>/`, its `<root>/<name>-cache/` and its
-//! `installed.json` entry; projects (`propel.toml`, `.propel/`) are never touched. When no module remains (or with `--all`),
-//! `propel` asks (unless `--yes`; the answer defaults to no) whether to remove the runtime and
-//! its cached snapshots too.
+//! Removing a module deletes `<root>/modules/<name>/`, its cache (`Known::cache`) and its
+//! `installed.json` entry; projects (`propel.toml`, `.propel/`) are never touched. When no module
+//! remains (or with `--all`), `propel` asks (unless `--yes`; the answer defaults to no) whether to
+//! remove the runtime and its cached snapshots too.
 //!
 //! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
 //! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
@@ -121,7 +121,8 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
     } else {
         profiles::remove(&ctx.env, ctx.runner.as_ref(), &bin)
     };
-    let caches = manifest::MODULES.iter().map(|m| root.module_cache(m.name));
+    // Of modules removed earlier too.
+    let caches = manifest::MODULES.iter().filter_map(|m| root.module_cache(m));
     for p in caches.chain([root.installed_json(), root.staging()]) {
         if let Err(e) = fsx::remove_all(&p) {
             kept.push(e.message);
@@ -247,7 +248,11 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         fsx::remove_all(&ctx.root.module_dir(n))?;
         txn.state.modules.remove(n);
         txn.save(ctx)?;
-        if let Err(e) = fsx::remove_all(&ctx.root.module_cache(n)) {
+        let cache = manifest::known(n).and_then(|m| ctx.root.module_cache(m));
+        // `--all` removes every module's, below.
+        if let Some(c) = cache.filter(|_| !a.all)
+            && let Err(e) = fsx::remove_all(&c)
+        {
             r.ui.warning(&format!(
                 "Couldn't remove what {} kept: {}",
                 manifest::title(n),

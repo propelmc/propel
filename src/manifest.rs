@@ -46,6 +46,10 @@ pub struct Known {
     /// It has a release: until then `propel <name>` and `propel install <name>` say it isn't
     /// available yet ([`Known::available`]).
     pub released: bool,
+    /// The directory in `<root>` where it keeps what it can make again, if it has one: its own to
+    /// fill, and removed with it. Only a name the module itself uses, since a shared `<root>`
+    /// holds other tools' files too.
+    pub cache: Option<&'static str>,
 }
 
 /// The first-party registry (spec §4.2): `dev` (Propel Dev) and `box` (Propel Box, also
@@ -56,18 +60,21 @@ pub const MODULES: &[Known] = &[
         repo: "propelmc/propel-dev",
         title: "Propel Dev",
         released: true,
+        cache: Some("dev-cache"),
     },
     Known {
         name: "box",
         repo: "propelmc/propel-box",
         title: "Propel Box",
         released: true,
+        cache: None,
     },
     Known {
         name: "host",
         repo: "propelmc/propel-host",
         title: "Propel Host",
         released: false,
+        cache: None,
     },
 ];
 
