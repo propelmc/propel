@@ -5,7 +5,10 @@ use crate::testkit::{TestEnv, installed, write_exe};
 
 /// dev 0.1.0 on engine 0.2.0, set up; dev 0.1.0, engine 0.2.0 and propel 0.1.0 published.
 fn current() -> TestEnv {
-    let t = TestEnv::new();
+    current_on(TestEnv::new())
+}
+
+fn current_on(t: TestEnv) -> TestEnv {
     t.publish_engine("0.2.0", 1, true);
     t.publish_module("dev", "0.1.0", 1, "0.2.0", true);
     t.publish_cli("0.1.0", true);
@@ -262,6 +265,16 @@ fn updates_the_engine_to_the_newest_accepted() {
             .iter()
             .all(|c| !crate::testkit::engine_args(c).contains(&"setup".to_owned()))
     );
+}
+
+#[test]
+fn an_update_on_macos_does_not_say_setup_takes_minutes() {
+    let t = current_on(TestEnv::new().with_os(crate::ctx::Os::Macos));
+    t.publish_engine("0.3.0", 1, true);
+    let o = t.run(&["update", "engine", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(o.out.contains("Setting up the Propel runtime…"), "{}", o.out);
+    assert!(!o.out.contains("takes a few minutes"), "{}", o.out);
 }
 
 #[test]

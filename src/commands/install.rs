@@ -352,19 +352,16 @@ fn root_for_setup(r: &mut Run, yes: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// Runs `<exe> setup --json`, as root on Linux (asking first, unless `yes`).
-pub fn provision(r: &mut Run, exe: &Path, yes: bool) -> Result<Value> {
-    let sudo = root_for_setup(r, yes)?;
-    run_setup(r, exe, sudo)
-}
-
-/// Runs `<exe> setup --json`, through `sudo` when `sudo` (already granted).
-fn run_setup(r: &mut Run, exe: &Path, sudo: bool) -> Result<Value> {
+/// Runs `<exe> setup --json`, through `sudo` when `sudo` (already granted). `first`: no engine was
+/// set up here before, so on macOS and Windows it makes the VM, which takes minutes.
+fn run_setup(r: &mut Run, exe: &Path, sudo: bool, first: bool) -> Result<Value> {
     let ctx = r.ctx;
     let t0 = Instant::now();
     let message = match ctx.platform.os {
-        Os::Linux => "Setting up the Propel runtime…",
-        _ => "Setting up the Propel runtime (the first time takes a few minutes)…",
+        Os::Macos | Os::Windows if first => {
+            "Setting up the Propel runtime (the first time takes a few minutes)…"
+        }
+        _ => "Setting up the Propel runtime…",
     };
     let sp = r.ui.spin(message);
     let res = Engine::new(ctx, exe)
@@ -394,6 +391,11 @@ pub fn verify_engine(r: &Run, exe: &Path, version: &str) -> Result<()> {
     e.connect_no_start().map(drop)
 }
 
+/// Whether an engine of this state's was ever set up on this host.
+fn was_set_up(e: &EngineState) -> bool {
+    e.provisioned.is_some() || e.linux_system_installed
+}
+
 /// Undoes `step`: its engine directory goes, and when setup ran with it (`setup_ran`: through
 /// `sudo` or not) and the previous engine had been set up, the previous engine's setup runs
 /// again the same way (best effort).
@@ -402,12 +404,11 @@ fn roll_back(r: &mut Run, step: &EngineStep, setup_ran: Option<bool>) -> Option<
         let _ = fsx::remove_all(d);
     }
     let prev = step.before.as_ref()?;
-    let was_set_up = prev.provisioned.is_some() || prev.linux_system_installed;
     if let Some(sudo) = setup_ran
-        && was_set_up
+        && was_set_up(prev)
     {
         let exe = r.ctx.root.engine_exe(&prev.active, &r.ctx.platform);
-        if let Err(e) = run_setup(r, &exe, sudo) {
+        if let Err(e) = run_setup(r, &exe, sudo, false) {
             r.ui.warning(&format!(
                 "Couldn't set Propel runtime {} up again: {}",
                 prev.active, e.message
@@ -445,7 +446,8 @@ pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool, force: boo
             return Err(rolled(prev, e));
         }
     };
-    let report = match run_setup(r, &exe, sudo) {
+    let first = !step.before.as_ref().is_some_and(was_set_up);
+    let report = match run_setup(r, &exe, sudo, first) {
         Ok(rep) => rep,
         Err(e) => {
             // Setup may have changed the host before it failed.
