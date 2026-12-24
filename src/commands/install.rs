@@ -37,6 +37,7 @@ use crate::error::{Error, Result};
 use crate::fsx::{self, RootLock};
 use crate::http::{Http, sha256_file};
 use crate::manifest::{self, EngineManifest, Known, ModuleManifest, Releases};
+use crate::old_vm;
 use crate::paths::{join_entry, validate_version};
 use crate::process::Cmd;
 use crate::solver::{self, Need, Policy, Requirement};
@@ -352,8 +353,9 @@ fn root_for_setup(r: &mut Run, yes: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// Runs `<exe> setup --json`, through `sudo` when `sudo` (already granted). `first`: no engine was
-/// set up here before, so there is more to wait for: on macOS the downloads, on Windows its VM too.
+/// Runs `<exe> setup --json`, through `sudo` when `sudo` (already granted). `first`: nothing that an engine
+/// has set up here helps this one, so there is more to wait for: on macOS the downloads, on Windows its VM
+/// too.
 fn run_setup(r: &mut Run, exe: &Path, sudo: bool, first: bool) -> Result<Value> {
     let ctx = r.ctx;
     let t0 = Instant::now();
@@ -373,9 +375,6 @@ fn run_setup(r: &mut Run, exe: &Path, sudo: bool, first: bool) -> Result<Value> 
     r.ui.success("Propel runtime set up", Some(t0.elapsed()));
     if report.pointer("/system/restart_pending") == Some(&Value::Bool(true)) {
         r.ui.warning("Propel's service switches to the new runtime once its running servers stop");
-    }
-    if let Some(l) = Engine::old_vm(&report) {
-        r.ui.warning(&l);
     }
     Ok(report)
 }
@@ -448,7 +447,10 @@ pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool, force: boo
             return Err(rolled(prev, e));
         }
     };
-    let first = !step.before.as_ref().is_some_and(was_set_up);
+    // What one that ran in its VM has downloaded is in there.
+    let in_vm = |v: &str| old_vm::runs(r.ctx.platform.os, v);
+    let first =
+        !(step.before.as_ref()).is_some_and(|b| was_set_up(b) && (in_vm(&after.active) || !in_vm(&b.active)));
     let report = match run_setup(r, &exe, sudo, first) {
         Ok(rep) => rep,
         Err(e) => {
@@ -657,6 +659,9 @@ pub fn run(r: &mut Run, a: &InstallArgs) -> Result<u8> {
         sp.finish();
         let m = m?;
         reports.push(install_module(r, &mut txn, &m, Policy::KeepIfSatisfied, a.yes)?);
+    }
+    if let Some(l) = old_vm::left(r.ctx, &txn.state) {
+        r.ui.warning(&l);
     }
     if r.global.json {
         r.json(&json!({

@@ -17,6 +17,7 @@ pub mod error;
 pub mod fsx;
 pub mod http;
 pub mod manifest;
+pub mod old_vm;
 pub mod paths;
 pub mod process;
 pub mod profiles;

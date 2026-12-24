@@ -200,6 +200,7 @@ fn all_leaves_no_cache_and_no_lock() {
 
     // One from before that was so.
     write("dev-cache/plugins.json");
+    write("lima/.propel-bridge.lock");
     write(".propel-bridge.lock");
     let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
     assert_eq!(o.code, 0, "{o:?}");
@@ -398,31 +399,37 @@ fn root_and_other_platforms() {
     assert_eq!(c.program, t.root().engine_exe("0.2.0", &t.platform));
 }
 
-/// The runtime's VM of earlier versions isn't its uninstall's to remove: nobody is to think it is gone.
+/// The VM of earlier runtimes isn't an uninstall's to remove: nobody is to think it is gone. With no runtime
+/// left either, or one whose files are missing.
 #[test]
 fn an_earlier_vm_stays_and_is_said() {
-    let t = TestEnv::new().with_os(Os::Macos);
-    t.engine_ok();
-    let mut s = installed(None, &[]);
-    s.engine = Some(t.managed_engine("0.2.0"));
-    t.save_state(&s);
-    let vm = t.root().path().join("lima/propel-vm");
-    std::fs::create_dir_all(&vm).unwrap();
-    let line = "The Lima VM of earlier versions isn't used any more, and stays with the worlds in it until you remove it: limactl delete it";
-    t.runner.on_engine("uninstall", |_| {
-        Output::ok(r#"{"schema":"propel.uninstall/v1","vm":null,"old_vm":{"path":"/r/lima/propel-vm","remove":"limactl delete it"},"units":[],"removed":[],"purged":[]}"#)
-    });
-    let o = t.run(&["uninstall", "--all", "--yes"]);
-    assert_eq!(o.code, 0, "{o:?}");
-    assert!(o.out.contains(line), "{}", o.out);
-    assert!(vm.is_dir());
+    for runtime in [Some(true), Some(false), None] {
+        let t = TestEnv::new().with_os(Os::Macos);
+        t.engine_ok();
+        let vm = t.root().path().join("lima/propel-vm");
+        std::fs::create_dir_all(&vm).unwrap();
+        let state = || {
+            let mut s = installed(None, &[]);
+            s.engine = runtime.map(|_| t.managed_engine("0.4.0"));
+            if runtime == Some(false) {
+                std::fs::remove_dir_all(t.root().engines()).unwrap();
+            }
+            t.save_state(&s);
+        };
+        state();
+        let o = t.run(&["uninstall", "--all", "--yes"]);
+        assert_eq!(o.code, 0, "{o:?}");
+        let says = "The Linux VM of earlier versions is still in ";
+        assert_eq!(o.out.matches(says).count(), 1, "{}", o.out);
+        assert!(vm.is_dir());
 
-    let mut s = installed(None, &[]);
-    s.engine = Some(t.managed_engine("0.2.0"));
-    t.save_state(&s);
-    let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
-    assert_eq!(o.code, 0, "{o:?}");
-    assert_eq!(o.json()["kept"], serde_json::json!([line]));
+        state();
+        let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
+        assert_eq!(o.code, 0, "{o:?}");
+        let kept = o.json()["kept"].clone();
+        assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+        assert!(kept[0].as_str().unwrap().starts_with(says), "{kept}");
+    }
 }
 
 #[test]

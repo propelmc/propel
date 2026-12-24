@@ -116,6 +116,23 @@ fn warnings_and_failures() {
     assert!(o.out.contains("couldn't run"), "{}", o.out);
 }
 
+/// A row's further lines stand under its title.
+#[test]
+fn a_row_of_several_lines_is_aligned() {
+    let t = healthy();
+    t.runner.on_engine("doctor", |_| {
+        Output::ok(r#"{"checks":[{"id":"old_vm","title":"Earlier Lima VM","status":"warn","summary":"not used any more\nto stop it: limactl stop"}]}"#)
+    });
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(
+        o.out
+            .contains("  ⚠  Earlier Lima VM  not used any more\n     to stop it: limactl stop\n"),
+        "{}",
+        o.out
+    );
+}
+
 #[test]
 fn version_mismatch_is_a_warning() {
     let t = healthy();

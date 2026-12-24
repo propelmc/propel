@@ -13,15 +13,15 @@
 //! uninstall --purge [--force] --json` runs (through `sudo` unless root, with the root-owned
 //! system copy of the engine when there is one). The state forgets the runtime before
 //! `<root>/engine/` goes, so a directory that can't be removed (said so, in `kept`) never leaves
-//! a state claiming a runtime that no longer runs. The Lima VM of runtimes up to 0.3 stays, which is
-//! said and in `kept` (`Engine::old_vm`).
+//! a state claiming a runtime that no longer runs. On macOS the VM of runtimes before 0.4 stays, which is
+//! said and in `kept` (old_vm.rs).
 //!
 //! `--all` then removes what `propel` put in `<root>`, and nothing else there: `installed.json`,
 //! `staging/`, any known module's cache, `bin/propel` and `bin/ppl` (with Windows' `.old` copies),
-//! the `.lock` and, once no runtime is left to take it, the runtime's own lock; the `bin/`,
-//! `modules/` and `engine/` directories and `<root>` itself only when that leaves them empty (a
-//! `PROPEL_HOME` shared with other tools keeps their files). On Windows the running `propel.exe`
-//! can't be deleted: it is left, and said so. On Unix it first takes out the PATH
+//! the `.lock` and, once no runtime is left to take them, the runtime's own locks; the `bin/`,
+//! `modules/`, `engine/` and `lima/` directories and `<root>` itself only when that leaves them
+//! empty (a `PROPEL_HOME` shared with other tools keeps their files). On Windows the running
+//! `propel.exe` can't be deleted: it is left, and said so. On Unix it first takes out the PATH
 //! entries `install.sh` made, and only those (`profiles::remove`: the profile lines for
 //! `<root>/bin`, its entry in fish's universal `fish_user_paths`, the links to it in
 //! `~/.local/bin`); one that can't be is a warning and goes in `kept`. `<root>` is the home this
@@ -44,6 +44,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result, code};
 use crate::fsx;
 use crate::manifest;
+use crate::old_vm;
 use crate::profiles::{self, Removed};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -106,10 +107,6 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
         kept.push(e.message);
     }
     r.ui.success("Removed the Propel runtime and its cached snapshots", None);
-    if let Some(l) = Engine::old_vm(&report) {
-        r.ui.warning(&l);
-        kept.push(l);
-    }
     Ok(Some(report))
 }
 
@@ -134,7 +131,9 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
         }
     }
     if resolve_engine(ctx, None).is_none() {
-        let _ = std::fs::remove_file(root.runtime_lock());
+        for p in root.runtime_locks() {
+            let _ = std::fs::remove_file(p);
+        }
     }
     let mut in_use = Vec::new();
     for n in crate::paths::front_doors(ctx.platform.os) {
@@ -151,7 +150,7 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
         }
     }
     // Only empty: a shared PROPEL_HOME keeps other tools' files.
-    for d in [&bin, &root.modules(), &root.engines()] {
+    for d in [&bin, &root.modules(), &root.engines(), &root.lima()] {
         let _ = std::fs::remove_dir(d);
     }
     if in_use.is_empty() {
@@ -243,7 +242,13 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
     let mut kept = Vec::new();
     // The runtime first: when it refuses, every module is still there.
     let runtime = if remove_runtime_too {
-        remove_runtime(r, &mut txn, a.force, &mut kept)?
+        let report = remove_runtime(r, &mut txn, a.force, &mut kept)?;
+        // Also without a runtime to remove.
+        if let Some(l) = old_vm::left(ctx, &txn.state) {
+            r.ui.warning(&l);
+            kept.push(l);
+        }
+        report
     } else {
         None
     };

@@ -30,6 +30,7 @@ use crate::ctx::{Ctx, Os};
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::manifest;
+use crate::old_vm;
 use crate::solver::{self, Policy};
 use crate::state;
 use semver::Version;
@@ -370,6 +371,11 @@ pub fn run(r: &mut Run, a: &UpdateArgs) -> Result<u8> {
     }
     if matches!(target, Target::All | Target::Cli) {
         cli = Some(self_update(r, &txn)?);
+    }
+    if target != Target::Cli
+        && let Some(l) = old_vm::left(r.ctx, &txn.state)
+    {
+        r.ui.warning(&l);
     }
     if r.global.json {
         r.json(&json!({

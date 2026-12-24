@@ -264,15 +264,6 @@ impl<'a> Engine<'a> {
         self.call(&args, progress)
     }
 
-    /// The Lima VM that runtimes up to 0.3 ran in on a Mac, if a `setup` or `uninstall` report says it is
-    /// still there: a line on it, with the command that removes it.
-    pub fn old_vm(report: &Value) -> Option<String> {
-        let remove = report.pointer("/old_vm/remove")?.as_str()?;
-        Some(format!(
-            "The Lima VM of earlier versions isn't used any more, and stays with the worlds in it until you remove it: {remove}"
-        ))
-    }
-
     pub fn uninstall(&self, force: bool, progress: &mut dyn FnMut(&str)) -> Result<Value> {
         let mut args = vec!["uninstall", "--purge", "--json"];
         if force {
