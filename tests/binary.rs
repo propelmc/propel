@@ -107,7 +107,7 @@ fn modules_get_the_handoff_and_their_exit_code() {
         out.contains(&format!("PROPEL_ENGINE={}", engine.display())),
         "{out}"
     );
-    // Global flags before it are handed off; inherited values are never passed through.
+    // Global flags before it are handed off; inherited ones are never passed through.
     let (_, out, _) = run(
         propel(&t).env("PROPEL_JSON", "1").env("PROPEL_HOST", "stale"),
         &["--host", "http://h:1", "-q", "-vv", "host"],
@@ -118,6 +118,12 @@ fn modules_get_the_handoff_and_their_exit_code() {
         assert!(vars.contains(&v), "{v}: {out}");
     }
     assert!(!out.contains("PROPEL_JSON"), "{out}");
+    // The server is the exception: one the user exported is meant for every command.
+    for (exported, vars) in [("http://h:2", 4), ("", 3)] {
+        let (_, out, _) = run(propel(&t).env("PROPEL_HOST", exported), &["host"]);
+        let named = out.contains("PROPEL_HOST=http://h:2\n");
+        assert_eq!((named, out.lines().skip(1).count()), (vars == 4, vars), "{out}");
+    }
 
     // `help <module>` is its own --help; a module that can't start is an error, not a crash.
     let (_, out, _) = run(&mut propel(&t), &["help", "host"]);

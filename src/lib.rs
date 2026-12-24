@@ -72,7 +72,13 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
         Ok(c) => c,
         Err(e) => return clap_error(ctx, &e, &args, out, err),
     };
-    let g = cli.global;
+    let mut g = cli.global;
+    // The flags are this command's own, the server is the user's: one named in the environment counts
+    // everywhere, as it does for the engine and the modules by themselves.
+    if g.host.is_none() {
+        let named = ctx.env.non_empty("PROPEL_HOST");
+        g.host = named.map(|h| h.to_string_lossy().into_owned());
+    }
     let mode = if g.json {
         Mode::Json
     } else if g.quiet {
