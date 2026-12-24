@@ -36,6 +36,7 @@
 //! environment is this one plus exactly [`HANDOFF_VARS`] (`PROPEL_BIN`, `PROPEL_ENGINE`,
 //! `PROPEL_HOME`, `PROPEL_HOST`, `PROPEL_JSON`, `PROPEL_QUIET` and `PROPEL_VERBOSE`), each removed
 //! when it has no value, so a module that runs `propel` again doesn't pass its own flags on.
+//! `PROPEL_HOST` is `--host`, else the one in the environment.
 
 use crate::cli::Global;
 use crate::ctx::{Ctx, Env, Os};

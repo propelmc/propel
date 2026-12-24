@@ -27,8 +27,8 @@ passed to the `box` module untouched (`propel run --help` is Box's help; without
 run` says to `propel install box`); `engine` is refused; anything else is a module,
 found as `PROPEL_MODULE_<NAME>`, then the installed one, then `propel-<name>` on `PATH`, and run
 with `exec` (Unix) or as a child that gets Ctrl-C itself (Windows). It receives `PROPEL_BIN`,
-`PROPEL_ENGINE`, `PROPEL_HOME` and, from the flags given before its name, `PROPEL_HOST`,
-`PROPEL_JSON`, `PROPEL_QUIET`, `PROPEL_VERBOSE`. The engine is `PROPEL_ENGINE`, else the managed
+`PROPEL_ENGINE`, `PROPEL_HOME`, `PROPEL_HOST` (`--host`, else the environment's own) and, only from
+the flags given before its name, `PROPEL_JSON`, `PROPEL_QUIET`, `PROPEL_VERBOSE`. The engine is `PROPEL_ENGINE`, else the managed
 one, else `propel-engine` on `PATH`. The first-party modules are `dev` (`propelmc/propel-dev`)
 and `box` (`propelmc/propel-box`); `host` is reserved (manifest.rs).
 
