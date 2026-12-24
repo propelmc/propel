@@ -63,7 +63,7 @@ fn the_last_module_takes_the_runtime_with_yes() {
     assert_eq!(o.code, 0, "{o:?}");
     assert!(
         o.out
-            .contains("✓  Removed the Propel runtime and its cached snapshots"),
+            .contains("✓  Removed the Propel runtime, its snapshots and volumes"),
         "{}",
         o.out
     );
@@ -94,7 +94,9 @@ fn the_last_module_asks() {
     assert_eq!(o.code, 0, "{o:?}");
     assert_eq!(
         t.prompt.asked(),
-        ["No Propel modules remain. Remove the Propel runtime and cached snapshots too?"]
+        [
+            "No Propel modules remain. Remove the Propel runtime too, with all snapshots and every world in its volumes?"
+        ]
     );
     assert!(
         o.out
@@ -111,7 +113,7 @@ fn the_last_module_asks() {
     assert_eq!(o.code, 0, "{o:?}");
     assert_eq!(
         t.prompt.asked(),
-        ["Remove Propel completely, with its runtime and cached snapshots?"]
+        ["Remove Propel completely, with its runtime, all snapshots and every world in its volumes?"]
     );
     assert_eq!(
         crate::testkit::engine_args(t.runner.calls().last().unwrap()),
@@ -430,6 +432,21 @@ fn an_earlier_vm_stays_and_is_said() {
         assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
         assert!(kept[0].as_str().unwrap().starts_with(says), "{kept}");
     }
+}
+
+/// With a runtime that still runs in it, it goes: said before anything is removed, in time for a no.
+#[test]
+fn a_vm_that_goes_with_its_runtime_is_said_first() {
+    let t = TestEnv::new().with_os(Os::Macos);
+    t.engine_ok();
+    std::fs::create_dir_all(t.root().path().join("lima/propel-vm")).unwrap();
+    let mut s = installed(None, &[]);
+    s.engine = Some(t.managed_engine("0.3.1"));
+    t.save_state(&s);
+    let o = t.run(&["uninstall", "--all", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let at = |what: &str| o.out.find(what).unwrap_or_else(|| panic!("{what}: {}", o.out));
+    assert!(at("goes with the runtime") < at("Removed the Propel runtime"));
 }
 
 #[test]

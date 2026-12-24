@@ -4,7 +4,7 @@
 //! Removing a module deletes `<root>/modules/<name>/`, its cache (`Known::cache`) and its
 //! `installed.json` entry; projects (`propel.toml`, `.propel/`) are never touched. When no module
 //! remains (or with `--all`), `propel` asks (unless `--yes`; the answer defaults to no) whether to
-//! remove the runtime and its cached snapshots too.
+//! remove the runtime too, with its cached snapshots and the worlds in its volumes, which are nowhere else.
 //!
 //! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
 //! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
@@ -76,7 +76,8 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
         if sudo {
             install::sudo_validate(ctx, "Removing Propel's Linux service needs root permission")?;
         }
-        let sp = r.ui.spin("Removing the Propel runtime and its cached snapshots…");
+        let sp =
+            r.ui.spin("Removing the Propel runtime, its snapshots and volumes…");
         let res = Engine::new(ctx, &exe)
             .sudo(sudo)
             .host(r.global.host.as_deref())
@@ -106,7 +107,7 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
         r.ui.warning(&format!("Couldn't remove the runtime's files: {}", e.message));
         kept.push(e.message);
     }
-    r.ui.success("Removed the Propel runtime and its cached snapshots", None);
+    r.ui.success("Removed the Propel runtime, its snapshots and volumes", None);
     Ok(Some(report))
 }
 
@@ -210,6 +211,9 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
     };
     let last = a.all || targets.len() == txn.state.modules.len();
     r.ui.header(&ctx.version);
+    if last && let Some(l) = old_vm::goes(ctx, &txn.state) {
+        r.ui.warning(&l);
+    }
     // Asked before anything is removed.
     let remove_runtime_too = if !last {
         false
@@ -217,9 +221,9 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         true
     } else {
         let question = if a.all {
-            "Remove Propel completely, with its runtime and cached snapshots?"
+            "Remove Propel completely, with its runtime, all snapshots and every world in its volumes?"
         } else {
-            "No Propel modules remain. Remove the Propel runtime and cached snapshots too?"
+            "No Propel modules remain. Remove the Propel runtime too, with all snapshots and every world in its volumes?"
         };
         match ctx
             .interactive
