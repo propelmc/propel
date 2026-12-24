@@ -200,7 +200,6 @@ fn all_leaves_no_cache_and_no_lock() {
 
     // One from before that was so.
     write("dev-cache/plugins.json");
-    write("lima/.propel-bridge.lock");
     write(".propel-bridge.lock");
     let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
     assert_eq!(o.code, 0, "{o:?}");
@@ -397,6 +396,33 @@ fn root_and_other_platforms() {
     let c = t.runner.calls().last().unwrap().clone();
     assert!(!is_sudo(&c));
     assert_eq!(c.program, t.root().engine_exe("0.2.0", &t.platform));
+}
+
+/// The runtime's VM of earlier versions isn't its uninstall's to remove: nobody is to think it is gone.
+#[test]
+fn an_earlier_vm_stays_and_is_said() {
+    let t = TestEnv::new().with_os(Os::Macos);
+    t.engine_ok();
+    let mut s = installed(None, &[]);
+    s.engine = Some(t.managed_engine("0.2.0"));
+    t.save_state(&s);
+    let vm = t.root().path().join("lima/propel-vm");
+    std::fs::create_dir_all(&vm).unwrap();
+    let line = "The Lima VM of earlier versions isn't used any more, and stays with the worlds in it until you remove it: limactl delete it";
+    t.runner.on_engine("uninstall", |_| {
+        Output::ok(r#"{"schema":"propel.uninstall/v1","vm":null,"old_vm":{"path":"/r/lima/propel-vm","remove":"limactl delete it"},"units":[],"removed":[],"purged":[]}"#)
+    });
+    let o = t.run(&["uninstall", "--all", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(o.out.contains(line), "{}", o.out);
+    assert!(vm.is_dir());
+
+    let mut s = installed(None, &[]);
+    s.engine = Some(t.managed_engine("0.2.0"));
+    t.save_state(&s);
+    let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(o.json()["kept"], serde_json::json!([line]));
 }
 
 #[test]

@@ -268,13 +268,23 @@ fn updates_the_engine_to_the_newest_accepted() {
 }
 
 #[test]
-fn an_update_on_macos_does_not_say_setup_takes_minutes() {
+fn what_an_update_on_macos_says_of_setup() {
     let t = current_on(TestEnv::new().with_os(crate::ctx::Os::Macos));
     t.publish_engine("0.3.0", 1, true);
     let o = t.run(&["update", "engine", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(o.out.contains("Setting up the Propel runtime…"), "{}", o.out);
-    assert!(!o.out.contains("takes a few minutes"), "{}", o.out);
+    assert!(!o.out.contains("(the first time"), "{}", o.out);
+    assert!(!o.out.contains("Lima"), "{}", o.out);
+
+    // One that still has the VM of earlier versions hears of it.
+    t.publish_engine("0.4.0", 1, true);
+    t.runner.on_engine("setup", |_| {
+        Output::ok(r#"{"schema":"propel.setup/v1","old_vm":{"path":"/r/lima/propel-vm","remove":"limactl delete it"}}"#)
+    });
+    let o = t.run(&["update", "engine", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(o.out.contains("until you remove it: limactl delete it"), "{o:?}");
 }
 
 #[test]

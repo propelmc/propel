@@ -25,7 +25,7 @@ pub const PLATFORM: [(&str, &str); 6] = [
     ("install", "Install a Propel module"),
     ("update", "Update Propel, its modules and its runtime"),
     ("uninstall", "Remove a Propel module"),
-    ("config", "Show or change Propel's resource limits"),
+    ("config", "Show or change Propel's settings"),
     ("doctor", "Check that Propel is ready to run"),
     ("version", "Show the versions of Propel and its modules"),
 ];
@@ -115,16 +115,7 @@ pub struct UninstallArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct ConfigArgs {
-    /// Memory for Propel's servers, in GiB (macOS)
-    #[arg(long, value_name = "GiB")]
-    pub memory: Option<u32>,
-    /// CPUs for Propel's servers (macOS)
-    #[arg(long, value_name = "N")]
-    pub cpus: Option<u32>,
-    /// Disk for Propel's snapshots and servers, in GiB (macOS)
-    #[arg(long, value_name = "GiB")]
-    pub disk: Option<u32>,
-    /// How long Propel stays awake unused before it sleeps (`30m`, `2h`, `off`)
+    /// How long Propel stays awake unused before it sleeps (`30m`, `2h`, `off`; Windows)
     #[arg(long, value_name = "DUR|off")]
     pub idle_timeout: Option<String>,
 }
@@ -311,7 +302,7 @@ mod tests {
         assert_eq!(
             o.out,
             format!(
-                "\n  ✈  Propel v0.1.0\n\n  {NO_MODULES}\n\n  ➜  install  Install a Propel module\n  ➜  update  Update Propel, its modules and its runtime\n  ➜  uninstall  Remove a Propel module\n  ➜  config  Show or change Propel's resource limits\n  ➜  doctor  Check that Propel is ready to run\n  ➜  version  Show the versions of Propel and its modules\n\n  Run 'propel --help' for the options\n\n"
+                "\n  ✈  Propel v0.1.0\n\n  {NO_MODULES}\n\n  ➜  install  Install a Propel module\n  ➜  update  Update Propel, its modules and its runtime\n  ➜  uninstall  Remove a Propel module\n  ➜  config  Show or change Propel's settings\n  ➜  doctor  Check that Propel is ready to run\n  ➜  version  Show the versions of Propel and its modules\n\n  Run 'propel --help' for the options\n\n"
             )
         );
         let mut s = Installed::default();

@@ -192,7 +192,7 @@ fn macos_and_windows_set_up_without_sudo() {
     assert_eq!(o.code, 0, "{o:?}");
     assert!(
         o.out
-            .contains("Setting up the Propel runtime (the first time takes a few minutes)…")
+            .contains("Setting up the Propel runtime (the first time downloads about 200 MB)…")
     );
     assert!(
         o.out.contains("  Downloading assets…\n"),

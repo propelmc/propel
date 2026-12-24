@@ -353,14 +353,13 @@ fn root_for_setup(r: &mut Run, yes: bool) -> Result<bool> {
 }
 
 /// Runs `<exe> setup --json`, through `sudo` when `sudo` (already granted). `first`: no engine was
-/// set up here before, so on macOS and Windows it makes the VM, which takes minutes.
+/// set up here before, so there is more to wait for: on macOS the downloads, on Windows its VM too.
 fn run_setup(r: &mut Run, exe: &Path, sudo: bool, first: bool) -> Result<Value> {
     let ctx = r.ctx;
     let t0 = Instant::now();
     let message = match ctx.platform.os {
-        Os::Macos | Os::Windows if first => {
-            "Setting up the Propel runtime (the first time takes a few minutes)…"
-        }
+        Os::Macos if first => "Setting up the Propel runtime (the first time downloads about 200 MB)…",
+        Os::Windows if first => "Setting up the Propel runtime (the first time takes a few minutes)…",
         _ => "Setting up the Propel runtime…",
     };
     let sp = r.ui.spin(message);
@@ -374,6 +373,9 @@ fn run_setup(r: &mut Run, exe: &Path, sudo: bool, first: bool) -> Result<Value> 
     r.ui.success("Propel runtime set up", Some(t0.elapsed()));
     if report.pointer("/system/restart_pending") == Some(&Value::Bool(true)) {
         r.ui.warning("Propel's service switches to the new runtime once its running servers stop");
+    }
+    if let Some(l) = Engine::old_vm(&report) {
+        r.ui.warning(&l);
     }
     Ok(report)
 }

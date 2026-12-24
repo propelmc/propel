@@ -47,7 +47,7 @@ propel install dev|box    # install a module (and the shared runtime it needs)
 propel dev                # live plugin development loop (see `propel dev --help`)
 propel run …              # short for `propel box run …`: run a disposable server
 propel update [--check]   # update modules, the runtime, and `propel` itself
-propel config --memory 8  # adjust runtime resource limits (macOS)
+propel config             # when an unused Propel sleeps (Windows)
 propel doctor             # diagnose setup issues across platform, runtime, and modules
 propel version            # show installed versions
 propel uninstall dev      # remove a module and its cache (`--all`: remove Propel and cached data)
