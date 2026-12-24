@@ -10,7 +10,7 @@ Propel boots a Paper/Purpur Minecraft server once, snapshots its full memory and
 
 Install `propel` together with the module you need (or install both — they share one runtime):
 
-**macOS & Linux**
+**macOS & Linux** (a Mac needs Apple silicon and macOS 15 or later)
 ```sh
 # Interactive live plugin development (`propel dev`)
 curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- dev
@@ -38,7 +38,7 @@ links out again (and the fish `fish_user_paths` entry earlier installers made).
 |---|---|---|
 | **[Propel Dev](https://github.com/propelmc/propel-dev)** | `propel dev` | Interactive live development loop for Minecraft plugins — watches your project, hot-patches method bodies or swaps into a fresh server in milliseconds without kicking players, and scaffolds new projects with `propel dev new`. |
 | **[Propel Box](https://github.com/propelmc/propel-box)** | `propel run` / `propel box` | Disposable, scriptable Minecraft servers ("Docker-for-Minecraft") — run console assertions (`--exec`/`--expect`) or wrap any test framework (`-- ./gradlew test`, Mineflayer, pytest) with automatic cleanup and snapshot caching. |
-| **[Propel Engine](https://github.com/propelmc/engine)** | *(managed automatically)* | Snapshot-native Firecracker microVM / gVisor execution runtime and `/v1` HTTP API consumed by Propel modules and third-party integrations. |
+| **[Propel Engine](https://github.com/propelmc/engine)** | *(managed automatically)* | Snapshot-native execution runtime (Firecracker microVMs or gVisor on Linux, microVMs of its own on macOS) and `/v1` API consumed by Propel modules and third-party integrations. |
 
 ## CLI Commands
 

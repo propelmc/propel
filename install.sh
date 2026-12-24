@@ -6,7 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- dev     # Propel Dev
 #   curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- box     # Propel Box (`propel run`)
 #
-# 1. Picks this machine's build (Linux x86_64/aarch64, static; macOS on Apple silicon).
+# 1. Picks this machine's build (Linux x86_64/aarch64, static; macOS 15 or later on Apple silicon).
 # 2. Downloads it and the release's SHA256SUMS, and checks the binary against it. With
 #    `minisign` installed, SHA256SUMS's signature is checked against Propel's release key too.
 # 3. Puts it in <root>/bin (<root>: $PROPEL_HOME, else ~/.propel), `ppl` a link to it.
@@ -64,6 +64,12 @@ target() {
         arch=aarch64
       fi
       [ "$arch" = aarch64 ] || die "Propel needs a Mac with Apple silicon"
+      # The runtime's setup would refuse it, too, but only after the downloads.
+      macos=$(sysctl -n kern.osproductversion 2> /dev/null) || macos=''
+      case ${macos%%.*} in
+        '' | *[!0-9]*) ;; # it can't be told
+        *) [ "${macos%%.*}" -ge 15 ] || die "Propel needs macOS 15 or later, and this Mac has $macos" ;;
+      esac
       echo aarch64-apple-darwin
       ;;
     MINGW* | MSYS* | CYGWIN*) die "on Windows, install Propel from PowerShell: irm https://raw.githubusercontent.com/propelmc/propel/main/install.ps1 | iex" ;;

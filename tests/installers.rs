@@ -637,6 +637,46 @@ mod sh {
         assert!(err.contains("signature doesn't verify"), "{err}");
     }
 
+    /// A Mac that couldn't run a server hears so before anything is downloaded.
+    #[test]
+    fn a_mac_needs_apple_silicon_and_macos_15() {
+        let t = TestEnv::new();
+        let bin = t.dir.path().join("mac");
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = format!("{}:{}", bin.display(), profiles::SYSTEM_PATH);
+        for (arch, macos, refused) in [
+            ("x86_64", "15.0", Some("needs a Mac with Apple silicon")),
+            (
+                "arm64",
+                "14.7.1",
+                Some("needs macOS 15 or later, and this Mac has 14.7.1"),
+            ),
+            ("arm64", "15.0", None),
+            ("arm64", "26.4", None),
+            ("arm64", "", None),
+        ] {
+            let tool = |name: &str, script: &str| {
+                propel::testkit::write_exe(
+                    &bin.join(name),
+                    &format!("#!/bin/sh\ncase $* in\n{script}\nesac\n"),
+                );
+            };
+            tool("uname", &format!("-s) echo Darwin ;;\n-m) echo {arch} ;;"));
+            tool(
+                "sysctl",
+                &format!("*kern.osproductversion) echo '{macos}' ;;\n*) exit 1 ;;"),
+            );
+            let (code, _, err) = run(install_sh(&t).env("PATH", &path), &[]);
+            // The test server has no build at all: who isn't refused fails at the download.
+            assert_eq!(code, 1, "{err}");
+            match refused {
+                Some(why) => assert!(err.contains(why), "{err}"),
+                None => assert!(!err.contains("needs"), "{macos}: {err}"),
+            }
+            assert_eq!(t.server.requests().is_empty(), refused.is_some());
+        }
+    }
+
     #[test]
     fn options_are_refused() {
         let t = TestEnv::new();
