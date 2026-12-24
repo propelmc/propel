@@ -6,7 +6,8 @@
 //!   `VmStatus` (`name`, `status`, …), which has no idle timeout: `Idle sleep` (and `idle_timeout` in
 //!   `--json`) is the value just set. The VM is named only with `--verbose`.
 //! - **Linux, macOS:** Propel runs natively, without a VM to size or to keep awake: no flag prints
-//!   that, `--idle-timeout` is an error.
+//!   that, `--idle-timeout` is an error. A runtime before 0.4 has a VM on macOS (old_vm.rs), which this
+//!   `propel` can't change any more: either way it says how to get one that hasn't.
 //!
 //! An engine refusal because servers are running becomes "Stop running Propel servers first"; "not set
 //! up" points to `propel update engine` when modules are installed, else to `propel install dev`.
@@ -18,11 +19,14 @@ use crate::dispatch::resolve_engine;
 use crate::engine;
 use crate::engine::Engine;
 use crate::error::{Error, Result, code};
+use crate::old_vm;
 use crate::state::Installed;
 use serde_json::json;
 
 /// What a bare `propel config` says where there is no VM.
 pub const NATIVE: &str = "Propel runs natively here, with no VM resource cap.";
+/// What it says of a runtime on macOS that has one.
+const IN_VM: &str = "This version of the Propel runtime still runs in a Linux VM. Run 'propel update engine' for one that runs natively, with no VM to configure.";
 /// What it adds on Windows.
 const WINDOWS_SHAPE: &str = "Memory and CPUs are WSL's: set them under [wsl2] in %UserProfile%\\.wslconfig, then run 'wsl --shutdown'. Here, --idle-timeout DUR|off sets how long an idle Propel waits before it sleeps.";
 
@@ -57,14 +61,17 @@ pub fn run(r: &mut Run, a: &ConfigArgs, state: &Result<Installed>) -> Result<u8>
     let ctx = r.ctx;
     let platform = ctx.platform.os.name();
     if ctx.platform.os != Os::Windows {
+        let active = state.as_ref().ok().and_then(|s| s.engine.as_ref());
+        let in_vm = active.is_some_and(|e| old_vm::runs(ctx.platform.os, &e.active));
+        let says = if in_vm { IN_VM } else { NATIVE };
         if a.idle_timeout.is_some() {
-            return Err(Error::invalid("--idle-timeout applies on Windows only").with_hint(NATIVE));
+            return Err(Error::invalid("--idle-timeout applies on Windows only").with_hint(says));
         }
         if r.global.json {
-            r.json(&json!({ "schema": "propel.config/v1", "platform": platform, "native": true }));
+            r.json(&json!({ "schema": "propel.config/v1", "platform": platform, "native": !in_vm }));
         } else {
             r.ui.header(&ctx.version);
-            r.ui.info("Resources", NATIVE);
+            r.ui.info("Resources", says);
             r.ui.end_view();
         }
         return Ok(0);
@@ -137,6 +144,23 @@ mod tests {
             assert_eq!(o.code, 2);
             assert!(o.err.contains("applies on Windows only"), "{}", o.err);
             assert!(t.runner.calls().is_empty(), "no runtime is asked");
+        }
+    }
+
+    /// Its servers are in a VM that this `propel` has no flags for any more.
+    #[test]
+    fn a_runtime_that_still_has_a_vm_on_macos_isnt_called_native() {
+        for (version, native) in [("0.3.1", false), ("0.4.0", true)] {
+            let t = TestEnv::new().with_os(Os::Macos);
+            t.save_state(&crate::testkit::installed(Some(version), &[]));
+            let o = t.run(&["config"]);
+            assert_eq!(o.code, 0, "{o:?}");
+            assert_eq!(o.out.contains("runs natively here"), native, "{}", o.out);
+            assert_eq!(o.out.contains("Run 'propel update engine'"), !native, "{}", o.out);
+            assert_eq!(t.run(&["config", "--json"]).json()["native"], native);
+            let o = t.run(&["config", "--idle-timeout", "off"]);
+            assert_eq!(o.code, 2);
+            assert_eq!(o.err.contains("Run 'propel update engine'"), !native, "{}", o.err);
         }
     }
 
