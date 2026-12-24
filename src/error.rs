@@ -41,6 +41,7 @@ const CODES: &[(&str, u8, bool)] = &[
     ("unauthorized", 3, false),
     ("timeout", 4, false),
     ("expect_not_matched", 4, false),
+    ("server_busy", 4, true),
     ("not_found", 5, false),
     ("in_use", 2, false),
     ("name_conflict", 2, false),
