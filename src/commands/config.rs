@@ -1,21 +1,16 @@
-//! `propel config [--memory GiB] [--cpus N] [--disk GiB] [--idle-timeout DUR|off]` (spec §3.4):
-//! the resources Propel's servers get, in user terms.
+//! `propel config [--idle-timeout DUR|off]` (spec §3.4): how long Propel stays awake unused, where
+//! that is the user's to say.
 //!
-//! - **macOS:** `<engine> vm config --json` with the flags given (none: the current values),
-//!   rendered as `Memory`, `CPUs` and `Disk`; the VM is named only with `--verbose`.
-//! - **Windows:** `--idle-timeout` (and no flag) goes to the engine; memory, CPUs and disk are
-//!   WSL's, set in `%UserProfile%\.wslconfig`, which the error (and a bare `propel config`)
-//!   explains.
-//! - **Linux:** Propel runs natively, without a VM to size: no flag prints that; a flag is an
-//!   error saying the flags apply to macOS and Windows.
+//! - **Windows:** `<engine> vm config --json` with the flag, if given. Memory and CPUs are WSL's, set
+//!   in `%UserProfile%\.wslconfig`, which a bare `propel config` explains. The engine answers with its
+//!   `VmStatus` (`name`, `status`, …), which has no idle timeout: `Idle sleep` (and `idle_timeout` in
+//!   `--json`) is the value just set. The VM is named only with `--verbose`.
+//! - **Linux, macOS:** Propel runs natively, without a VM to size or to keep awake: no flag prints
+//!   that, `--idle-timeout` is an error. A runtime before 0.4 has a VM on macOS (old_vm.rs), which this
+//!   `propel` can't change any more: either way it says how to get one that hasn't.
 //!
-//! The engine answers with its `VmStatus` (`name`, `status`, `cpus?`, `memory_gib?`,
-//! `disk_gib?`, …), which has no idle timeout: `Idle sleep` (and `idle_timeout` in `--json`)
-//! is the value just set, when `--idle-timeout` was given.
-//!
-//! An engine refusal because servers are running becomes "Stop running Propel servers before
-//! changing memory or CPU limits."; "not set up" points to `propel update engine` when modules
-//! are installed, else to `propel install dev`.
+//! An engine refusal because servers are running becomes "Stop running Propel servers first"; "not set
+//! up" points to `propel update engine` when modules are installed, else to `propel install dev`.
 
 use super::Run;
 use crate::cli::ConfigArgs;
@@ -24,19 +19,16 @@ use crate::dispatch::resolve_engine;
 use crate::engine;
 use crate::engine::Engine;
 use crate::error::{Error, Result, code};
+use crate::old_vm;
 use crate::state::Installed;
-use serde_json::{Value, json};
+use serde_json::json;
 
-pub const LINUX_NATIVE: &str = "Linux runs Propel natively with no VM resource cap.";
-/// What a bare `propel config` adds on Windows, where `--idle-timeout` is the one flag.
-const WINDOWS_SHAPE: &str = "Memory and CPUs are WSL's: set them under [wsl2] in %UserProfile%\\.wslconfig. Here, --idle-timeout DUR|off sets how long an idle Propel waits before it sleeps.";
-
-fn shape_flags(a: &ConfigArgs) -> Vec<(&'static str, String)> {
-    [("--memory", a.memory), ("--cpus", a.cpus), ("--disk", a.disk)]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|v| (k, v.to_string())))
-        .collect()
-}
+/// What a bare `propel config` says where there is no VM.
+pub const NATIVE: &str = "Propel runs natively here, with no VM resource cap.";
+/// What it says of a runtime on macOS that has one.
+const IN_VM: &str = "This version of the Propel runtime still runs in a Linux VM. Run 'propel update engine' for one that runs natively, with no VM to configure.";
+/// What it adds on Windows.
+const WINDOWS_SHAPE: &str = "Memory and CPUs are WSL's: set them under [wsl2] in %UserProfile%\\.wslconfig, then run 'wsl --shutdown'. Here, --idle-timeout DUR|off sets how long an idle Propel waits before it sleeps.";
 
 /// Where to go when the runtime isn't there or isn't set up.
 fn set_up_hint(st: Option<&Installed>) -> &'static str {
@@ -55,7 +47,7 @@ fn translate(e: Error, st: Option<&Installed>) -> Error {
     if e.code == code::IN_USE || e.message.contains(&stop) {
         return Error::new(
             &e.code,
-            "Stop running Propel servers before changing memory or CPU limits.",
+            "Stop running Propel servers first: a new idle timeout ends them.",
         )
         .with_details(*e.details);
     }
@@ -67,86 +59,53 @@ fn translate(e: Error, st: Option<&Installed>) -> Error {
 
 pub fn run(r: &mut Run, a: &ConfigArgs, state: &Result<Installed>) -> Result<u8> {
     let ctx = r.ctx;
-    let shape = shape_flags(a);
-    match ctx.platform.os {
-        Os::Linux => {
-            if !shape.is_empty() || a.idle_timeout.is_some() {
-                return Err(Error::invalid(
-                    "--memory, --cpus, --disk and --idle-timeout apply on macOS and Windows only",
-                )
-                .with_hint(LINUX_NATIVE));
-            }
-            if r.global.json {
-                r.json(&json!({ "schema": "propel.config/v1", "platform": "linux", "native": true }));
-            } else {
-                r.ui.header(&ctx.version);
-                r.ui.info("Resources", LINUX_NATIVE);
-                r.ui.end_view();
-            }
-            return Ok(0);
+    let platform = ctx.platform.os.name();
+    if ctx.platform.os != Os::Windows {
+        let active = state.as_ref().ok().and_then(|s| s.engine.as_ref());
+        let in_vm = active.is_some_and(|e| old_vm::runs(ctx.platform.os, &e.active));
+        let says = if in_vm { IN_VM } else { NATIVE };
+        if a.idle_timeout.is_some() {
+            return Err(Error::invalid("--idle-timeout applies on Windows only").with_hint(says));
         }
-        Os::Windows if !shape.is_empty() => {
-            return Err(
-                Error::unsupported("On Windows, Propel's memory, CPUs and disk are WSL's")
-                    .with_detail("Set `memory=` and `processors=` under [wsl2] in %UserProfile%\\.wslconfig")
-                    .with_hint("Then run 'wsl --shutdown' to apply them"),
-            );
+        if r.global.json {
+            r.json(&json!({ "schema": "propel.config/v1", "platform": platform, "native": !in_vm }));
+        } else {
+            r.ui.header(&ctx.version);
+            r.ui.info("Resources", says);
+            r.ui.end_view();
         }
-        _ => {}
+        return Ok(0);
     }
     let st = state.as_ref().map_err(Clone::clone)?;
     let bin = resolve_engine(ctx, Some(st)).ok_or_else(|| {
         Error::not_found("The Propel runtime isn't installed").with_hint(set_up_hint(Some(st)))
     })?;
-    let mut flags = shape;
-    if let Some(t) = &a.idle_timeout {
-        flags.push(("--idle-timeout", t.clone()));
-    }
     r.ui.header(&ctx.version);
-    let changing = !flags.is_empty();
-    let sp = r.ui.spin(if changing { "Applying…" } else { "Reading…" });
+    let sp = r.ui.spin(match a.idle_timeout {
+        Some(_) => "Applying…",
+        None => "Reading…",
+    });
     let res = Engine::new(ctx, &bin.path)
         .host(r.global.host.as_deref())
         .verbose(r.global.verbose > 0)
-        .vm_config(&flags, &mut |l| sp.substatus(l));
+        .vm_config(a.idle_timeout.as_deref(), &mut |l| sp.substatus(l));
     sp.finish();
     let v = res.map_err(|e| translate(e, Some(st)))?;
     if r.global.json {
         r.json(&json!({
             "schema": "propel.config/v1",
-            "platform": ctx.platform.os.name(),
-            "memory_gib": v.get("memory_gib"),
-            "cpus": v.get("cpus"),
-            "disk_gib": v.get("disk_gib"),
+            "platform": platform,
             "idle_timeout": a.idle_timeout,
             "runtime": v,
         }));
         return Ok(0);
     }
-    if changing {
+    if let Some(t) = &a.idle_timeout {
         r.ui.success("Updated", None);
         r.ui.end_block();
-    }
-    let show = |v: &Value, unit: &str| match v {
-        Value::Number(n) => Some(format!("{n}{unit}")),
-        Value::String(s) => Some(s.clone()),
-        _ => None,
-    };
-    for (label, key, unit) in [
-        ("Memory", "memory_gib", " GiB"),
-        ("CPUs", "cpus", ""),
-        ("Disk", "disk_gib", " GiB"),
-    ] {
-        if let Some(s) = v.get(key).and_then(|x| show(x, unit)) {
-            r.ui.info(label, &s);
-        }
-    }
-    if let Some(t) = &a.idle_timeout {
         r.ui.info("Idle sleep", t);
     }
-    if ctx.platform.os == Os::Windows {
-        r.ui.status(WINDOWS_SHAPE);
-    }
+    r.ui.status(WINDOWS_SHAPE);
     if r.global.verbose > 0 {
         let name = v["name"].as_str().unwrap_or("");
         let status = v["status"].as_str().unwrap_or("");
@@ -162,111 +121,106 @@ mod tests {
     use crate::process::Output;
     use crate::testkit::TestEnv;
 
-    fn mac_with_engine() -> TestEnv {
-        let t = TestEnv::new().with_os(Os::Macos);
-        let s = crate::testkit::installed(Some("0.2.0"), &[]);
-        t.save_state(&s);
+    fn windows_with_engine() -> TestEnv {
+        let t = TestEnv::new().with_os(Os::Windows);
+        t.save_state(&crate::testkit::installed(Some("0.2.0"), &[]));
         t
     }
 
-    /// `propel-engine vm config --json` on macOS: the engine's `VmStatus` (bridge.rs), as its
-    /// serializer writes it (no idle timeout in it).
-    const STATUS: &str = r#"{"name":"propel-vm","status":"running","cpus":8,"memory_gib":6,"disk_gib":60,"lima_home":"/opt/u/.propel/lima","socket":"/opt/u/.propel/lima/propel-vm/sock/propel.sock","daemon":{"version":"0.2.0","build_id":"1e7c19e00000","current":true,"instances":0,"prepares_in_flight":0}}"#;
-    /// The same on Windows: WSL's distro, without a shape.
-    const WSL_STATUS: &str = r#"{"name":"propel","status":"running","distro_dir":"D:\\propel\\wsl","api":"http://127.0.0.1:7171","daemon":{"version":"0.2.0","build_id":"1e7c19e00000","current":true,"instances":0,"prepares_in_flight":0,"backend":"gvisor"}}"#;
+    /// `propel-engine vm config --json`: the engine's `VmStatus` (wsl.rs), as its serializer writes it
+    /// (no idle timeout in it).
+    const STATUS: &str = r#"{"name":"propel","status":"running","distro_dir":"D:\\propel\\wsl","api":"http://127.0.0.1:7171","daemon":{"version":"0.2.0","build_id":"1e7c19e00000","current":true,"instances":0,"prepares_in_flight":0,"backend":"gvisor"}}"#;
 
     #[test]
-    fn linux_is_native() {
-        let t = TestEnv::new();
-        let o = t.run(&["config"]);
-        assert_eq!(o.code, 0);
-        assert!(
-            o.out
-                .contains("Linux runs Propel natively with no VM resource cap.")
-        );
-        let o = t.run(&["config", "--json"]);
-        assert_eq!(o.json()["native"], true);
-        let o = t.run(&["config", "--memory", "8"]);
-        assert_eq!(o.code, 2);
-        assert!(o.err.contains("apply on macOS and Windows only"), "{}", o.err);
-        assert_eq!(t.run(&["config", "--idle-timeout", "off"]).code, 2);
-        assert!(t.runner.calls().is_empty());
+    fn linux_and_macos_are_native() {
+        for (os, name) in [(Os::Linux, "linux"), (Os::Macos, "macos")] {
+            let t = TestEnv::new().with_os(os);
+            let o = t.run(&["config"]);
+            assert_eq!(o.code, 0, "{o:?}");
+            assert!(o.out.contains("runs natively here"), "{}", o.out);
+            let v = t.run(&["config", "--json"]).json();
+            assert_eq!((&v["native"], &v["platform"]), (&true.into(), &name.into()));
+            let o = t.run(&["config", "--idle-timeout", "off"]);
+            assert_eq!(o.code, 2);
+            assert!(o.err.contains("applies on Windows only"), "{}", o.err);
+            assert!(t.runner.calls().is_empty(), "no runtime is asked");
+        }
+    }
+
+    /// Its servers are in a VM that this `propel` has no flags for any more.
+    #[test]
+    fn a_runtime_that_still_has_a_vm_on_macos_isnt_called_native() {
+        for (version, native) in [("0.3.1", false), ("0.4.0", true)] {
+            let t = TestEnv::new().with_os(Os::Macos);
+            t.save_state(&crate::testkit::installed(Some(version), &[]));
+            let o = t.run(&["config"]);
+            assert_eq!(o.code, 0, "{o:?}");
+            assert_eq!(o.out.contains("runs natively here"), native, "{}", o.out);
+            assert_eq!(o.out.contains("Run 'propel update engine'"), !native, "{}", o.out);
+            assert_eq!(t.run(&["config", "--json"]).json()["native"], native);
+            let o = t.run(&["config", "--idle-timeout", "off"]);
+            assert_eq!(o.code, 2);
+            assert_eq!(o.err.contains("Run 'propel update engine'"), !native, "{}", o.err);
+        }
     }
 
     #[test]
-    fn macos_shows_resources_without_vm_jargon() {
-        let t = mac_with_engine();
+    fn windows_sets_the_idle_timeout_and_points_to_wslconfig() {
+        let t = windows_with_engine();
         t.runner.on_engine("vm", |_| Output::ok(STATUS));
-        let o = t.run(&["config"]);
+        let o = t.run(&["config", "--idle-timeout", "1h"]);
         assert_eq!(o.code, 0, "{o:?}");
         assert!(
-            o.out
-                .contains("  ➜  Memory  6 GiB\n  ➜  CPUs  8\n  ➜  Disk  60 GiB\n\n"),
+            o.out.contains("✓  Updated") && o.out.contains("  ➜  Idle sleep  1h\n"),
             "{}",
             o.out
         );
-        assert!(!o.out.contains("VM") && !o.out.contains("Lima") && !o.out.contains("propel-vm"));
-        let o = t.run(&["config", "-v"]);
-        assert!(o.out.contains("VM propel-vm: running"));
-        let calls = t.runner.engine_calls();
-        assert_eq!(calls[0], "vm config --json");
-    }
-
-    #[test]
-    fn macos_changes_resources() {
-        let t = mac_with_engine();
-        t.runner.on_engine("vm", |_| Output::ok(STATUS));
-        let o = t.run(&[
-            "config",
-            "--memory",
-            "6",
-            "--cpus",
-            "8",
-            "--disk",
-            "60",
-            "--idle-timeout",
-            "30m",
-        ]);
+        assert_eq!(t.runner.engine_calls()[0], "vm config --json --idle-timeout 1h");
+        // A bare `propel config` is never an empty view: it says where the rest is set.
+        let o = t.run(&["config"]);
         assert_eq!(o.code, 0, "{o:?}");
-        assert!(o.out.contains("✓  Updated"));
-        // The idle timeout is the one just set: the engine's answer has none.
-        assert!(o.out.contains("  ➜  Idle sleep  30m\n"), "{}", o.out);
-        assert_eq!(
-            t.runner.engine_calls()[0],
-            "vm config --json --memory 6 --cpus 8 --disk 60 --idle-timeout 30m"
+        for says in [".wslconfig", "wsl --shutdown", "--idle-timeout"] {
+            assert!(o.out.contains(says), "{says}: {}", o.out);
+        }
+        assert!(
+            !o.out.contains("VM ") && !o.out.contains("Idle sleep"),
+            "{}",
+            o.out
         );
-        let o = t.run(&["config", "--json"]);
-        let v = o.json();
+        assert_eq!(t.runner.engine_calls()[1], "vm config --json");
+        assert!(t.run(&["config", "-v"]).out.contains("VM propel: running"));
+
+        let v = t.run(&["config", "--json"]).json();
         assert_eq!(
-            (v["memory_gib"].as_u64(), v["platform"].as_str()),
-            (Some(6), Some("macos"))
+            (&v["platform"], &v["runtime"]["name"]),
+            (&"windows".into(), &"propel".into())
         );
         assert!(v["idle_timeout"].is_null());
-        assert_eq!(v["runtime"]["name"], "propel-vm");
         let v = t.run(&["config", "--idle-timeout", "off", "--json"]).json();
         assert_eq!(v["idle_timeout"], "off");
     }
 
     #[test]
     fn busy_and_missing_runtimes_are_translated() {
-        let t = mac_with_engine();
-        t.runner.on_engine("vm", |_| {
-            Output::failed(2, r#"{"error":{"code":"invalid_argument","message":"propel-vm runs ins_1; Lima changes a stopped VM, and stopping it ends them: let them finish or `propel-engine kill --all`, then this again"}}"#)
-        });
-        let o = t.run(&["config", "--memory", "8"]);
-        assert_eq!(o.code, 2);
-        assert!(
-            o.err
-                .contains("Stop running Propel servers before changing memory or CPU limits."),
-            "{}",
-            o.err
-        );
-        assert!(!o.err.contains("propel-engine"));
+        let t = windows_with_engine();
+        for busy in [
+            r#"{"error":{"code":"invalid_argument","message":"propel runs ins_1; a new idle timeout restarts its daemon and ends them: let them finish or `propel-engine kill --all`, then this again"}}"#,
+            r#"{"error":{"code":"in_use","message":"busy"}}"#,
+        ] {
+            t.runner.on_engine("vm", move |_| Output::failed(2, busy));
+            let o = t.run(&["config", "--idle-timeout", "1h"]);
+            assert_eq!(o.code, 2);
+            assert!(o.err.contains("Stop running Propel servers first"), "{}", o.err);
+            assert!(!o.err.contains("propel-engine"), "{}", o.err);
+        }
 
-        let t = mac_with_engine();
-        t.runner.on_engine("vm", |_| {
-            Output::failed(5, r#"{"error":{"code":"not_found","message":"Lima VM \"propel-vm (run `propel-engine setup` to create it)\" not found"}}"#)
-        });
+        let absent = |_: &crate::process::Cmd| {
+            Output::failed(
+                5,
+                r#"{"error":{"code":"not_found","message":"WSL distro \"propel (run `propel-engine setup` to create it)\" not found"}}"#,
+            )
+        };
+        t.runner.on_engine("vm", absent);
         let o = t.run(&["config"]);
         assert_eq!(o.code, 5);
         assert!(
@@ -275,59 +229,19 @@ mod tests {
             o.err
         );
         // With a module installed, setting up again is `propel update engine`.
-        let t = mac_with_engine();
+        let t = windows_with_engine();
         let mut s = t.state();
         t.installed_module(&mut s, "dev", "0.1.0", "0.2.0");
         t.save_state(&s);
-        t.runner.on_engine("vm", |_| {
-            Output::failed(5, r#"{"error":{"code":"not_found","message":"Lima VM \"propel-vm (run `propel-engine setup` to create it)\" not found"}}"#)
-        });
+        t.runner.on_engine("vm", absent);
         let o = t.run(&["config"]);
         assert!(o.err.contains("Run 'propel update engine'"), "{}", o.err);
-        t.runner.on_engine("vm", |_| {
-            Output::failed(2, r#"{"error":{"code":"in_use","message":"busy"}}"#)
-        });
-        assert!(
-            t.run(&["config", "--cpus", "2"])
-                .err
-                .contains("Stop running Propel servers")
-        );
 
-        let t = mac_with_engine();
         t.runner.on_engine("vm", |_| Output::failed(1, "boom"));
         assert_eq!(t.run(&["config"]).code, 1);
 
-        let t = TestEnv::new().with_os(Os::Macos);
-        let o = t.run(&["config"]);
+        let o = TestEnv::new().with_os(Os::Windows).run(&["config"]);
         assert_eq!(o.code, 5);
         assert!(o.err.contains("isn't installed"));
-    }
-
-    #[test]
-    fn windows_points_to_wslconfig() {
-        let t = TestEnv::new().with_os(Os::Windows);
-        let o = t.run(&["config", "--memory", "8"]);
-        assert_eq!(o.code, 8);
-        assert!(
-            o.err.contains(".wslconfig") && o.err.contains("wsl --shutdown"),
-            "{}",
-            o.err
-        );
-        let s = crate::testkit::installed(Some("0.2.0"), &[]);
-        t.save_state(&s);
-        t.runner.on_engine("vm", |_| Output::ok(WSL_STATUS));
-        let o = t.run(&["config", "--idle-timeout", "1h"]);
-        assert_eq!(o.code, 0, "{o:?}");
-        assert!(o.out.contains("Idle sleep  1h"));
-        assert_eq!(t.runner.engine_calls()[0], "vm config --json --idle-timeout 1h");
-        // A bare `propel config` is never an empty view: it says where the shape is set.
-        let o = t.run(&["config"]);
-        assert_eq!(o.code, 0, "{o:?}");
-        assert!(
-            o.out.contains(".wslconfig") && o.out.contains("--idle-timeout"),
-            "{}",
-            o.out
-        );
-        assert!(!o.out.contains("Memory  "), "{}", o.out);
     }
 }

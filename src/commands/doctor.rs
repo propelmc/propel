@@ -469,7 +469,9 @@ fn render(r: &mut Run, heading: &str, rows: &[Row]) {
         let line = if x.summary.is_empty() {
             x.title.clone()
         } else {
-            format!("{}  {}", x.title, style.dim(&x.summary))
+            // Its other lines, if it has any, under the title.
+            let summary = x.summary.split('\n').map(|l| style.dim(l));
+            format!("{}  {}", x.title, summary.collect::<Vec<_>>().join("\n     "))
         };
         match x.status {
             Status::Pass => r.ui.success(&line, None),

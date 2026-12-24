@@ -272,11 +272,11 @@ impl<'a> Engine<'a> {
         self.call(&args, progress)
     }
 
-    pub fn vm_config(&self, flags: &[(&str, String)], progress: &mut dyn FnMut(&str)) -> Result<Value> {
+    /// The runtime's VM on Windows, with `idle_timeout` set if there is one.
+    pub fn vm_config(&self, idle_timeout: Option<&str>, progress: &mut dyn FnMut(&str)) -> Result<Value> {
         let mut args = vec!["vm", "config", "--json"];
-        for (k, v) in flags {
-            args.push(k);
-            args.push(v);
+        if let Some(t) = idle_timeout {
+            args.extend(["--idle-timeout", t]);
         }
         self.call(&args, progress)
     }
@@ -340,7 +340,10 @@ mod tests {
     #[test]
     fn translates_engine_commands() {
         assert_eq!(translate("sudo propel-engine setup --ci"), "propel update engine");
-        assert_eq!(translate("propel-engine vm config --memory 8"), "propel config");
+        assert_eq!(
+            translate("propel-engine vm config --idle-timeout 1h"),
+            "propel config"
+        );
         assert_eq!(
             translate("propel-engine uninstall --purge"),
             "propel uninstall --all"
@@ -350,9 +353,9 @@ mod tests {
         assert_eq!(translate("propel setup"), "propel update engine");
         assert_eq!(
             translate(
-                "propel-vm runs 2 instances; let them finish or `propel-engine kill --all`, then this again"
+                "propel runs 2 instances; let them finish or `propel-engine kill --all`, then this again"
             ),
-            "propel-vm runs 2 instances; let them finish or `stop your running Propel servers`, then this again"
+            "propel runs 2 instances; let them finish or `stop your running Propel servers`, then this again"
         );
         assert_eq!(
             translate("nothing set up (`propel-engine setup` first)"),
@@ -425,7 +428,7 @@ mod tests {
             code: Some(8),
             stdout: Vec::new(),
             stderr: br#"progress one
-{"error":{"code":"env_unsupported","message":"KVM is missing: run `sudo propel-engine setup`","retryable":false,"details":{"remedy":"sudo propel-engine setup --ci","id":"propel-vm (run `propel-engine setup` first)","dependents":["propel-engine vm stop",3],"n":2}}}
+{"error":{"code":"env_unsupported","message":"KVM is missing: run `sudo propel-engine setup`","retryable":false,"details":{"remedy":"sudo propel-engine setup --ci","id":"propel (run `propel-engine setup` first)","dependents":["propel-engine vm stop",3],"n":2}}}
 "#
             .to_vec(),
             timed_out: false,
@@ -445,7 +448,7 @@ mod tests {
             *e.details,
             serde_json::json!({
                 "remedy": "propel update engine",
-                "id": "propel-vm (run `propel update engine` first)",
+                "id": "propel (run `propel update engine` first)",
                 "dependents": ["propel doctor", 3],
                 "n": 2,
             })
@@ -479,11 +482,11 @@ mod tests {
             t.runner.calls()[0].args,
             ["uninstall", "--purge", "--json", "--force"]
         );
-        let err = e.vm_config(&[("--memory", "8".into())], &mut |_| {}).unwrap_err();
+        let err = e.vm_config(Some("1h"), &mut |_| {}).unwrap_err();
         assert!(err.message.contains("killed"));
         assert_eq!(
             t.runner.calls()[1].args,
-            ["vm", "config", "--json", "--memory", "8"]
+            ["vm", "config", "--json", "--idle-timeout", "1h"]
         );
         assert!(e.version().unwrap_err().message.contains("isn't JSON"));
         assert!(e.connect_no_start().unwrap_err().message.contains("malformed"));

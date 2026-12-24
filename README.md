@@ -10,7 +10,7 @@ Propel boots a Paper/Purpur Minecraft server once, snapshots its full memory and
 
 Install `propel` together with the module you need (or install both — they share one runtime):
 
-**macOS & Linux**
+**macOS & Linux** (a Mac needs Apple silicon and macOS 15 or later)
 ```sh
 # Interactive live plugin development (`propel dev`)
 curl -fsSL https://raw.githubusercontent.com/propelmc/propel/main/install.sh | sh -s -- dev
@@ -38,7 +38,7 @@ links out again (and the fish `fish_user_paths` entry earlier installers made).
 |---|---|---|
 | **[Propel Dev](https://github.com/propelmc/propel-dev)** | `propel dev` | Interactive live development loop for Minecraft plugins — watches your project, hot-patches method bodies or swaps into a fresh server in milliseconds without kicking players, and scaffolds new projects with `propel dev new`. |
 | **[Propel Box](https://github.com/propelmc/propel-box)** | `propel run` / `propel box` | Disposable, scriptable Minecraft servers ("Docker-for-Minecraft") — run console assertions (`--exec`/`--expect`) or wrap any test framework (`-- ./gradlew test`, Mineflayer, pytest) with automatic cleanup and snapshot caching. |
-| **[Propel Engine](https://github.com/propelmc/engine)** | *(managed automatically)* | Snapshot-native Firecracker microVM / gVisor execution runtime and `/v1` HTTP API consumed by Propel modules and third-party integrations. |
+| **[Propel Engine](https://github.com/propelmc/engine)** | *(managed automatically)* | Snapshot-native execution runtime (Firecracker microVMs or gVisor on Linux, microVMs of its own on macOS) and `/v1` API consumed by Propel modules and third-party integrations. |
 
 ## CLI Commands
 
@@ -47,10 +47,10 @@ propel install dev|box    # install a module (and the shared runtime it needs)
 propel dev                # live plugin development loop (see `propel dev --help`)
 propel run …              # short for `propel box run …`: run a disposable server
 propel update [--check]   # update modules, the runtime, and `propel` itself
-propel config --memory 8  # adjust runtime resource limits (macOS)
+propel config             # when an unused Propel sleeps (Windows)
 propel doctor             # diagnose setup issues across platform, runtime, and modules
 propel version            # show installed versions
-propel uninstall dev      # remove a module and its cache (`--all`: remove Propel and cached data)
+propel uninstall dev      # remove a module and its cache (`--all`: remove Propel, with all snapshots and the worlds in volumes)
 ```
 
 Every platform command supports `--json` (single JSON object on stdout; progress and structured errors on stderr), `-q`, and `-v`. Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows). To put it elsewhere, set `PROPEL_HOME` when you run the installer; `propel` then finds that home from where it is installed, so new shells don't need `PROPEL_HOME` set, and a `PROPEL_HOME` that is set still wins.

@@ -17,6 +17,7 @@ pub mod error;
 pub mod fsx;
 pub mod http;
 pub mod manifest;
+pub mod old_vm;
 pub mod paths;
 pub mod process;
 pub mod profiles;
@@ -181,7 +182,7 @@ mod tests {
         let v = o.err_json();
         assert_eq!(v["error"]["code"], "invalid_argument");
         assert!(v["error"]["message"].as_str().unwrap().contains("required"));
-        let o = t.run(&["config", "--memory", "lots"]);
+        let o = t.run(&["config", "--idle-timeout"]);
         assert_eq!(o.code, 2);
     }
 

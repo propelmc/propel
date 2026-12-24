@@ -21,7 +21,7 @@
 //! <root>/engine/<version>/propel-engine   the active engine and at most one previous
 //! <root>/modules/<name>/<version>/...     installed modules
 //! <root>/<cache>/                         what a module can make again (`Known::cache`)
-//! <root>/lima/                            the runtime's VM on macOS, and Lima's files
+//! <root>/lima/                            on macOS, the VM of runtimes before 0.4 (old_vm.rs)
 //! <root>/staging/<unique>/                downloads and extractions in flight
 //! <root>/installed.json                   what is installed (state.rs)
 //! ```
@@ -119,13 +119,13 @@ impl Root {
         m.cache.map(|c| self.0.join(c))
     }
 
-    /// The runtime's VM on macOS, and Lima's files.
+    /// What runtimes before 0.4 kept on macOS: their VM, and Lima's files.
     pub fn lima(&self) -> PathBuf {
         self.0.join("lima")
     }
 
-    /// The locks the runtime's client side holds while it works with its VM (on macOS, on Windows),
-    /// which it never removes itself (the engine's `BRIDGE_LOCK`, in `lima.rs` and `wsl.rs`).
+    /// The locks the runtime's client side holds while it works with its VM (on Windows, and on macOS before
+    /// 0.4), which it never removes itself (the engine's `BRIDGE_LOCK`, in `wsl.rs`).
     pub fn runtime_locks(&self) -> [PathBuf; 2] {
         const LOCK: &str = ".propel-bridge.lock";
         [self.lima().join(LOCK), self.0.join(LOCK)]

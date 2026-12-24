@@ -268,13 +268,47 @@ fn updates_the_engine_to_the_newest_accepted() {
 }
 
 #[test]
-fn an_update_on_macos_does_not_say_setup_takes_minutes() {
+fn what_an_update_on_macos_says_of_setup() {
     let t = current_on(TestEnv::new().with_os(crate::ctx::Os::Macos));
-    t.publish_engine("0.3.0", 1, true);
-    let o = t.run(&["update", "engine", "--yes"]);
+    // The first one without the VM downloads anew what is in there.
+    for (version, downloads) in [("0.3.0", false), ("0.4.0", true), ("0.5.0", false)] {
+        t.publish_engine(version, 1, true);
+        let o = t.run(&["update", "engine", "--yes"]);
+        assert_eq!(o.code, 0, "{o:?}");
+        assert!(o.out.contains("Setting up the Propel runtime"), "{}", o.out);
+        assert_eq!(
+            o.out.contains("(the first time downloads about 200 MB)"),
+            downloads,
+            "{version}: {}",
+            o.out
+        );
+    }
+}
+
+/// Whichever `propel` brought the runtime that has no use for it: the VM is said for as long as it is there.
+#[test]
+fn an_update_on_macos_says_that_the_earlier_vm_is_still_there() {
+    let t = current_on(TestEnv::new().with_os(crate::ctx::Os::Macos));
+    std::fs::create_dir_all(t.root().path().join("lima/propel-vm")).unwrap();
+    let says = "The Linux VM of earlier versions is still in ";
+    let o = t.run(&["update", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(o.out.contains("Setting up the Propel runtime…"), "{}", o.out);
-    assert!(!o.out.contains("takes a few minutes"), "{}", o.out);
+    assert!(!o.out.contains(says), "0.2.0 runs in it: {}", o.out);
+    t.publish_engine("0.4.0", 1, true);
+    for args in [
+        &["update", "--yes"][..],
+        // Nothing to update any more, and nothing set up.
+        &["update", "--yes"],
+        &["update", "engine", "--yes"],
+        &["install", "dev", "--yes"],
+    ] {
+        let o = t.run(args);
+        assert_eq!(o.code, 0, "{o:?}");
+        assert_eq!(o.out.matches(says).count(), 1, "{args:?}: {}", o.out);
+    }
+    assert!(!t.run(&["update", "cli"]).out.contains(says));
+    std::fs::remove_dir_all(t.root().lima()).unwrap();
+    assert!(!t.run(&["update", "--yes"]).out.contains(says));
 }
 
 #[test]
