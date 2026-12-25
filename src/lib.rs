@@ -69,12 +69,11 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
         let named = ctx.env.non_empty("PROPEL_HOST");
         g.host = named.map(|h| h.to_string_lossy().into_owned());
     }
-    let mode = if g.json {
-        Mode::Json
-    } else if g.quiet {
-        Mode::Quiet
-    } else {
-        Mode::Human
+    let mode = match (g.json, g.quiet) {
+        (true, false) => Mode::Json,
+        (true, true) => Mode::QuietJson,
+        (false, true) => Mode::Quiet,
+        (false, false) => Mode::Human,
     };
     let mut r = commands::Run {
         ctx,
@@ -112,8 +111,8 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
     };
     match result {
         Ok(code) => code,
-        // A question answered no: propel-dev's `⚠ Cancelled`, not a failure.
-        Err(e) if e.code == error::code::CANCELLED && !g.json => {
+        // A question answered no, which `--json` never asks: propel-dev's `⚠ Cancelled`, not a failure.
+        Err(e) if e.code == error::code::CANCELLED => {
             r.ui.cancelled();
             r.ui.end_view();
             e.exit_code()

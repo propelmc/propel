@@ -65,9 +65,10 @@ pub struct Spec {
 pub fn not_a_module(name: &str) -> Option<Error> {
     use crate::dispatch::{BLOCKED, RUN, RUN_MODULE};
     if name == BLOCKED {
-        return Some(Error::invalid(
-            "`engine` is not a module: Propel installs its runtime by itself",
-        ));
+        return Some(
+            Error::invalid("`engine` is not a module: Propel installs its runtime by itself")
+                .with_hint("Run 'propel update runtime' to get its newest version"),
+        );
     }
     (name == RUN).then(|| {
         Error::invalid(format!(
@@ -342,7 +343,7 @@ fn root_for_setup(r: &mut Run, yes: bool) -> Result<bool> {
     }
     let why = "Propel needs root permission once to set up its Linux service and KVM access";
     if !yes {
-        if !ctx.interactive {
+        if !r.can_ask() {
             return Err(Error::invalid(format!("{why}, and can't ask here"))
                 .with_hint("Run it again with --yes to set it up with sudo"));
         }

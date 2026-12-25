@@ -31,9 +31,9 @@
 //! `--json` prints `{"schema": "propel.uninstall/v1", "modules", "runtime", "all", "profiles",
 //! "links", "kept"}`: `profiles` and `links` are what came off PATH.
 //!
-//! Without a terminal and without `--yes`, a last module's runtime stays (and the output says
-//! how to remove it); `--all` refuses before removing anything. Declining `--all`'s question is
-//! `cancelled`.
+//! Where nobody can be asked (no terminal, `--json`) and without `--yes`, a last module's runtime stays: the
+//! output says how to remove it, and `kept` that it is there. `--all` refuses before removing anything.
+//! Declining `--all`'s question is `cancelled`.
 
 use super::Run;
 use super::install::{self, Txn};
@@ -225,11 +225,7 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         } else {
             "No Propel modules remain. Remove the Propel runtime too, with all snapshots and every world in its volumes?"
         };
-        match ctx
-            .interactive
-            .then(|| ctx.prompt.confirm(question, false))
-            .flatten()
-        {
+        match r.can_ask().then(|| ctx.prompt.confirm(question, false)).flatten() {
             Some(answer) => answer,
             None if a.all => {
                 return Err(Error::invalid(
@@ -275,7 +271,10 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         r.ui.success(&format!("Removed {}", manifest::title(n)), None);
     }
     if last && !remove_runtime_too && txn.state.engine.is_some() {
-        r.ui.hint("The Propel runtime stays; remove it with 'propel uninstall --all'");
+        let stays = "The Propel runtime stays, with its snapshots and the worlds in its volumes";
+        let yes = if r.can_ask() { "" } else { " --yes" };
+        r.ui.status(&format!("{stays}. 'propel uninstall --all{yes}' removes it"));
+        kept.push(stays.to_owned());
     }
     let path = if a.all {
         let path = remove_propel(r, &mut kept);

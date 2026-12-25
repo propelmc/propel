@@ -3,8 +3,8 @@
 //! structured `details`.
 //!
 //! `propel`'s one code of its own is `cancelled` (exit 130): a question answered no. It isn't a
-//! failure: `lib.rs::run` prints propel-dev's `⚠ Cancelled` line instead of an `✗`, and `--json`
-//! gets the usual error body.
+//! failure: `lib.rs::run` prints propel-dev's `⚠ Cancelled` line instead of an `✗`. With `--json` nothing
+//! is asked.
 //!
 //! The process exit code comes from the code alone ([`exit_code`]), never ad hoc, and is the same in
 //! every module (`docs/module-contract.md`). An error the engine reported is relayed with its own
@@ -82,6 +82,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct Error {
     pub code: String,
     pub message: String,
+    /// Whether the same command can work later with nothing changed ([`retryable`], of the code).
+    pub retryable: bool,
     /// What to run or do next, shown dim under the message.
     pub hint: Option<String>,
     /// More lines of explanation, shown dim under the message (before the hint).
@@ -95,6 +97,7 @@ impl Error {
         Error {
             code: code.to_owned(),
             message: message.into(),
+            retryable: retryable(code),
             hint: None,
             detail: Vec::new(),
             details: Box::new(Value::Null),
@@ -125,6 +128,13 @@ impl Error {
     /// `download_failed` for `url`.
     pub fn download(url: &str, message: impl Into<String>) -> Error {
         Error::new(code::DOWNLOAD_FAILED, message).with_details(serde_json::json!({ "url": url }))
+    }
+
+    /// The same for a file that isn't there: trying again doesn't help.
+    pub fn no_download(url: &str) -> Error {
+        let mut e = Error::download(url, format!("{url} was not found (HTTP 404)"));
+        e.retryable = false;
+        e
     }
 
     /// An I/O failure on `what` (a path or an action), as `internal`.
@@ -166,7 +176,7 @@ impl Error {
         serde_json::json!({ "error": Body {
             code: &self.code,
             message: &self.message,
-            retryable: retryable(&self.code),
+            retryable: self.retryable,
             details: self.details.as_ref(),
             hint: self.hint.as_deref(),
         }})
@@ -187,22 +197,26 @@ mod tests {
 
     #[test]
     fn exit_codes_are_the_contracts() {
-        // The rows `| 13 | meaning | `code`, `code` |` of the one table with exit codes.
+        // The rows `| 13 | meaning | `code`, `code` | `code` |` of the one table with exit codes.
         let doc = include_str!("../docs/module-contract.md");
         let mut listed = std::collections::BTreeMap::new();
         for line in doc.lines() {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            let [_, exit, _, codes, _] = cells[..] else {
+            let [_, exit, _, codes, again, _] = cells[..] else {
                 continue;
             };
             let Some(Ok(exit)) = exit.split(',').next().map(str::parse::<u8>) else {
                 continue;
             };
-            for code in codes.split('`').skip(1).step_by(2) {
-                assert_eq!(listed.insert(code, exit), None, "{code} is listed twice");
+            let quoted = |s: &'static str| s.split('`').skip(1).step_by(2);
+            for code in quoted(codes) {
+                assert_eq!(listed.insert(code, (exit, false)), None, "{code} is listed twice");
+            }
+            for code in quoted(again) {
+                assert_eq!(listed.insert(code, (exit, true)), Some((exit, false)), "{code}");
             }
         }
-        let ours = CODES.iter().map(|(c, e, _)| (*c, *e)).collect();
+        let ours = CODES.iter().map(|(c, e, r)| (*c, (*e, *r))).collect();
         assert_eq!(listed, ours);
         assert_eq!(exit_code("in_use"), 13);
         assert!(!retryable("cancelled"));

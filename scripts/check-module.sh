@@ -45,10 +45,12 @@ limit=$(command -v timeout || command -v gtimeout || true)
 name=propel
 ran=''
 code=0
-# `run ARGS…`: runs the program. Its exit code is in $code, its output in $tmp/out and $tmp/err.
+seconds=60
+# `run ARGS…`: runs the program. Its exit code is in $code, its output in $tmp/out and $tmp/err. One that
+# doesn't end by itself is asked to, and five seconds later made to.
 run() {
   ran="$name $*"
-  (cd "$tmp/empty" && exec ${limit:+"$limit" 60} "$program" "$@") < /dev/null > "$tmp/out" 2> "$tmp/err"
+  (cd "$tmp/empty" && exec ${limit:+"$limit" -k 5 "$seconds"} "$program" "$@") < /dev/null > "$tmp/out" 2> "$tmp/err"
   code=$?
   cat "$tmp/out" "$tmp/err" >> "$tmp/all"
 }
@@ -96,9 +98,10 @@ refused() {
   [ "$code" = 14 ] && [ ! -s "$tmp/out" ] && grep -v '^ *Usage:' "$tmp/err" | grep -qF -e "$1"
 }
 
-# Whether FILE is one JSON object on one line, for which the jq expression EXPR holds.
+# `object FILE EXPR`: whether FILE is one JSON object on one line, for which the jq expression EXPR holds.
 object() {
-  [ "$(wc -l < "$1")" -eq 1 ] && jq -e "type == \"object\" and ($2)" "$1" > /dev/null 2>&1
+  [ "$(wc -l < "$1")" -eq 1 ] \
+    && jq -es "length == 1 and (.[0] | type == \"object\" and ($2))" "$1" > /dev/null 2>&1
 }
 
 # Whether the last run ended with one JSON error on stderr, over a wrong command line.
@@ -118,34 +121,44 @@ name=$(sed -n '1s/ .*//p' "$tmp/out")
 module=${name#propel-}
 check "--version" "propel-NAME VERSION on stdout, exit code 0"
 case $name in
-  propel | propel-*) answered || wrong ;;
+  propel | propel-*) { answered && grep -Eq '^[^ ]+ [0-9]+\.[0-9]+[^ ]*$' "$tmp/version"; } || wrong ;;
   *) wrong ;;
 esac
 verdict
 
 run --help
 cp "$tmp/out" "$tmp/help"
-# `propel` lists its own under Platform.
-commands=$(awk '
-  /^(Commands|Platform):/ { on = 1; next }
+# `propel` lists the installed modules there, and its own commands under another heading.
+heading=Commands:
+[ "$name" != propel ] || heading=Platform:
+commands=$(awk -v heading=$heading '
+  $0 ~ "^" heading { on = 1; next }
   /^[^ ]/ || /^ *$/ { on = 0 }
   on && /^  [a-z][a-z0-9-]*  / && $1 != "help" { print $1 }' "$tmp/help" | tr -d '\r')
-check "the help lists the subcommands" "'Commands:', and under it lines of two spaces, the name, two spaces, what it does"
+check "the help lists the subcommands" "'$heading', and under it lines of two spaces, the name, two spaces, what it does"
 [ -n "$commands" ] || wrong
+# Any other line there would be a command that isn't checked.
+awk -v heading=$heading '
+  $0 ~ "^" heading { on = 1; next }
+  /^[^ ]/ || /^ *$/ { on = 0 }
+  on && !/^  [a-z][a-z0-9-]*  +[^ ]/ { print "    " $0 }' "$tmp/help" >> "$tmp/wrong"
 verdict
 
-check "help" "-h, --help and help print the help on stdout, exit code 0, also for each subcommand"
+check "help" "-h, --help and help print the help on stdout, exit code 0, also for each subcommand; 'help COMMAND' is 'COMMAND --help'"
 for args in -h --help help; do
   run "$args"
   answered || wrong
 done
 for c in $commands; do
-  for args in "$c -h" "$c --help" "help $c"; do
-    # shellcheck disable=SC2086 # words
-    run $args
-    answered || wrong
-    cat "$tmp/out" >> "$tmp/help"
-  done
+  run "$c" -h
+  answered || wrong
+  cat "$tmp/out" >> "$tmp/help"
+  run "$c" --help
+  answered || wrong
+  cat "$tmp/out" >> "$tmp/help"
+  cp "$tmp/out" "$tmp/of-command"
+  run help "$c"
+  { answered && cmp -s "$tmp/of-command" "$tmp/out"; } || wrong
 done
 verdict
 
@@ -178,16 +191,21 @@ for c in '' $commands; do
 done
 verdict
 
+# Whether $option was taken, by the last run's error over the wrong option.
+taken() {
+  if [ $option = --json ]; then json_error || return 1; fi
+  refused "--$none" && ! grep -v '^ *Usage:' "$tmp/err" | grep -qF -e "$option"
+}
 # The wrong option at the end keeps the command from running: only that one may be refused.
 for option in -q --quiet -v --verbose --json --host; do
   value=''
   [ $option != --host ] || value=http://127.0.0.1:1
-  check "$option" "taken before and after each subcommand (the error is about --$none alone)"
+  check "$option" "taken before and after each subcommand (the error is about --$none alone$([ $option != --json ] || echo ', and in JSON'))"
   for c in $commands; do
     run $option ${value:+"$value"} "$c" --$none
-    if ! refused "--$none" || grep -v '^ *Usage:' "$tmp/err" | grep -qF -e "$option"; then wrong; fi
+    taken || wrong
     run "$c" $option ${value:+"$value"} --$none
-    if ! refused "--$none" || grep -v '^ *Usage:' "$tmp/err" | grep -qF -e "$option"; then wrong; fi
+    taken || wrong
   done
   verdict
 done
@@ -211,8 +229,21 @@ else
   json_error || wrong
   verdict
 
-  check "--doctor --json" "{\"checks\": [{\"id\": \"$module.…\", \"title\", \"status\", \"summary\", \"fix\"?, \"detail\"?}]} on one line of stdout, exit code 1 if one failed, else 0"
+  check "PROPEL_QUIET=1, PROPEL_VERBOSE=1" "the same as -q and -v: the error is about --$none alone"
+  export PROPEL_QUIET=1
+  run --$none
+  unset PROPEL_QUIET
+  refused "--$none" || wrong
+  export PROPEL_VERBOSE=1
+  run --$none
+  unset PROPEL_VERBOSE
+  refused "--$none" || wrong
+  verdict
+
+  check "--doctor --json" "within 10 seconds {\"checks\": [{\"id\": \"$module.…\", \"title\", \"status\", \"summary\", \"fix\"?, \"detail\"?}]} on one line of stdout, exit code 1 if one failed, else 0"
   id="(.id | startswith(\"$module.\"))"
+  # `propel doctor` waits no longer.
+  seconds=10
   run --doctor --json
 fi
 object "$tmp/out" ".checks | type == \"array\" and length > 0 and all(.[];

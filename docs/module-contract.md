@@ -20,7 +20,7 @@ gave before the name comes as variables:
 | `PROPEL_BIN` | the `propel` that runs the module |
 | `PROPEL_ENGINE` | the runtime's program, which only programs run |
 
-A variable means the same as its option. The option wins.
+A variable means the same as its option, and the option wins. Empty or `0` is off; `PROPEL_VERBOSE` is then none.
 
 `propel doctor` runs `PROGRAM --doctor --json`, for ten seconds at most. The answer is
 `{"checks": [{"id", "title", "status", "summary", "fix"?, "detail"?}]}`. An `id` begins with the module's
@@ -31,20 +31,23 @@ failed. It never wakes a sleeping runtime.
 
 ## Exit codes
 
-The exit code follows from the error's code alone, and is the same in every module. They begin at 10, as
-`propel box run -- COMMAND` ends with the command's own code, and test tools use the low ones.
+The exit code follows from the error's code alone, and is the same in every module. The one exception is
+`cancelled`: 130 or 143, by the signal. They begin at 10, as `propel box run -- COMMAND` ends with the
+command's own code, and test tools use the low ones.
 
-| Exit code | Means | Error codes |
-|---|---|---|
-| 0 | It worked. Also the normal end by Ctrl-C of something that runs until Ctrl-C | |
-| 1 | A bug in Propel, or a failed check of `doctor` | `internal`, and every code that isn't in this table |
-| 10 | The check failed: `--expect` didn't come, or not in time | `expect_not_matched`, `timeout` |
-| 11 | The server didn't get up, or crashed. Also a failed download | `boot_failed`, `restore_failed`, `guest_crashed`, `step_failed`, `snapshot_stale`, `unsupported_snapshot`, `flush_failed`, `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` |
-| 12 | The user's plugin didn't build, load or start | `build_failed`, `plugin_failed`, `plugin_load_failed` |
-| 13 | Propel itself: not there, too old, full or busy | `daemon_unreachable`, `unauthorized`, `version_mismatch`, `capacity_exhausted`, `env_unsupported`, `not_implemented`, `infra_kvm_entry_failed`, `in_use` |
-| 14 | Something is wrong in the command or in `propel.toml` | `invalid_argument`, `recipe_invalid`, `not_found`, `name_conflict`, `durable_ineligible` |
-| 130, 143 | Stopped by Ctrl-C or SIGTERM before the end. 130 also when a question was answered with no | `cancelled` |
-| any | In `propel box run -- COMMAND`: the command's own. 126: it couldn't be run, 127: it wasn't found | |
+| Exit code | Means | Error codes | Of these `retryable` |
+|---|---|---|---|
+| 0 | It worked. Also the normal end by Ctrl-C of something that runs until Ctrl-C | | |
+| 1 | A bug in Propel, or a failed check of `doctor` | `internal`, and every code that isn't in this table | |
+| 10 | The check failed: `--expect` didn't come, or not in time | `expect_not_matched`, `timeout` | |
+| 11 | The server didn't get up, crashed or was too busy for it (`server_busy`; that one runs on). Also a failed download | `boot_failed`, `restore_failed`, `guest_crashed`, `step_failed`, `snapshot_stale`, `unsupported_snapshot`, `flush_failed`, `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` | `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` |
+| 12 | The user's plugin didn't build, load or start | `build_failed`, `plugin_failed`, `plugin_load_failed` | |
+| 13 | Propel itself: not there, too old, full or busy | `daemon_unreachable`, `unauthorized`, `version_mismatch`, `capacity_exhausted`, `env_unsupported`, `not_implemented`, `infra_kvm_entry_failed`, `in_use` | `daemon_unreachable`, `capacity_exhausted`, `infra_kvm_entry_failed` |
+| 14 | Something is wrong in the command or in `propel.toml` | `invalid_argument`, `recipe_invalid`, `not_found`, `name_conflict`, `durable_ineligible` | |
+| 130, 143 | Stopped by Ctrl-C or SIGTERM before the end. 130 also when a question was answered with no and the command ends there | `cancelled` | |
+| any | In `propel box run -- COMMAND`: the command's own. 126: it couldn't be run, 127: it wasn't found | | |
+
+A failed download isn't `retryable` when the file isn't there (HTTP 404).
 
 A new error code gets its place in this table first. The runtime has exit codes of its own, which no user
 sees.
@@ -54,7 +57,8 @@ sees.
 1. Every module takes `--json`, `-q`/`--quiet`, `-v`/`--verbose`, `--host URL`, `-h`/`--help` and `--version`,
    before and after its subcommand. After a `--`, everything belongs to the command that follows it.
 2. `help` is `--help`, and `help SUBCOMMAND` is `SUBCOMMAND --help`. The help lists the subcommands under
-   `Commands:`, a line for each: two spaces, the name, two spaces or more, what it does.
+   `Commands:`, a line for each: two spaces, the name, two spaces or more, what it does. Only `propel` itself
+   has two groups: the modules under `Commands:`, its own commands under `Platform:`.
 3. One word has one meaning:
 
    | Word | Means | Don't say |
@@ -104,8 +108,8 @@ sees.
 4. In `propel box run --json -- COMMAND` stdout is the command's. The report is the last line of stderr.
 5. A command that has no JSON says so and ends with 14. It never prints text instead. Only `--help` and
    `--version` are always text.
-6. Colours and moving lines only on a terminal, and never with `NO_COLOR`.
-7. `-q` prints only results, warnings and errors. `-v` adds the runtime's own words.
+6. Colours and moving lines only on a terminal. No colours with `NO_COLOR`.
+7. `-q` prints only results, warnings and errors, also with `--json`. `-v` adds the runtime's own words.
 
 ## Errors
 
@@ -124,6 +128,8 @@ sees.
    | The EULA isn't accepted | `Accept it (https://aka.ms/MinecraftEULA) with --eula, or with eula = true in propel.toml` |
 
 4. Nobody is told to run `propel-engine`.
+5. A module names `propel status` and `propel prune` from the release of `propel` on that has them. Until then
+   it names the nearest thing that works.
 
 ## Defaults and questions
 
@@ -131,8 +137,8 @@ sees.
    A module with a good reason for another one prints the value and where to change it, each time.
 2. A default that is only about speed is the module's own business.
 3. What a module found by itself (a recipe, a jar, a world) is printed with its path and its age.
-4. Without a terminal nobody is asked. A command that needs an answer ends with 14 and names the option that
-   gives it.
+4. Without a terminal on stdin nobody is asked, and with `--json` never. A command that needs an answer ends
+   with 14 and names the option that gives it.
 5. Ask before deleting what can't be made again. Don't ask otherwise.
 
 ## Borders
@@ -146,9 +152,15 @@ sees.
    | File | Writer | What others may read in it |
    |---|---|---|
    | `.propel/session.json` | `propel dev` | `server`: the id of the server that the plugin runs on, or none. `working`: another is being made. `crashed`: there is none because it stopped by itself |
-   | `.propel/dev-world/` | `propel dev` | `NAME/`: the world, with its nether, end and players. `@plugins/PLUGIN/`: a plugin's data |
+   | `.propel/session.lock` | `propel dev` | Nothing in it: whether it is locked, see below |
+   | `.propel/dev-world/`, in native mode `.propel/native/dev-world/` | `propel dev` | `NAME/`: the world, with its nether, end and players. `@plugins/PLUGIN/`: a plugin's data |
    | `build/propel/metadata.json` | `propel dev`'s Gradle plugin | `jarPath`: the built plugin, relative to the project. `pluginName`, `version` |
 
+   `session.json` counts only while `session.lock` is locked. A session holds that lock until it ends, and one
+   that was killed leaves `session.json` behind. It is a record lock on the whole file: on Linux and macOS
+   look with `fcntl` and `F_GETLK`, which takes nothing. `flock` doesn't see it. On Windows take it with
+   `LockFileEx` and give it back at once; `propel dev` tries again. `propel dev clean` holds it for a moment
+   too, so a `server` that the runtime doesn't know is none.
 4. A new key in `propel.toml` works in every module, or the module says that it leaves it out.
 5. Every command in a README or a help text is run in CI. One that needs a server is run at least up to where
    it asks the runtime.

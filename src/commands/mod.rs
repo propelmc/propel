@@ -22,6 +22,11 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Whether a question can be asked: never with `--json`, which programs use.
+    pub fn can_ask(&self) -> bool {
+        self.ctx.interactive && !self.global.json
+    }
+
     /// Prints `v` as the command's one JSON object, on one line.
     pub fn json(&self, v: &serde_json::Value) {
         crate::ui::write(&self.out, &format!("{v}\n"));

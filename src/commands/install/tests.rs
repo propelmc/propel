@@ -37,7 +37,8 @@ fn specs() {
             .message
             .contains("not a version")
     );
-    assert!(parse_spec("engine").unwrap_err().message.contains("not a module"));
+    let e = parse_spec("engine").unwrap_err();
+    assert!(e.message.contains("not a module") && e.hint.unwrap().contains("'propel update runtime'"));
     let e = parse_spec("devv").unwrap_err();
     assert_eq!(e.hint.as_deref(), Some("The modules you can install: dev, box"));
     assert_eq!(

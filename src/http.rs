@@ -126,7 +126,7 @@ impl Http {
         let status = r.status().as_u16();
         match status {
             200..=299 => Ok(r),
-            404 => Err(Error::download(url, format!("{url} was not found (HTTP 404)"))),
+            404 => Err(Error::no_download(url)),
             _ => Err(failed(url, format!("HTTP {status}"))),
         }
     }
@@ -233,6 +233,7 @@ mod tests {
         let e = h.get(&s.url("/missing"), 10).unwrap_err();
         assert!(e.message.contains("HTTP 404"), "{}", e.message);
         assert_eq!(e.hint, None, "what isn't there won't come by trying again");
+        assert!(!e.retryable);
         assert_eq!(e.details["url"], s.url("/missing"));
         assert!(
             h.get(&s.url("/boom"), 10)

@@ -13,7 +13,8 @@
 //! - What was asked for goes to stdout: the header, the answer ([`Ui::row`], [`Ui::info`],
 //!   [`Ui::status`]) and what was done ([`Ui::success`]). Progress, hints and warnings go to stderr.
 //! - `--quiet` keeps the answer, warnings and errors. `--json` prints nothing here (the command
-//!   prints its one JSON object) but progress: a spinner's message and status lines, plain.
+//!   prints its one JSON object) but warnings and progress (a spinner's message and status lines), plain,
+//!   and with `--quiet` only warnings.
 //! - [`Ui::cancelled`] is propel-dev's `  ⚠  Cancelled`; [`confirm_with`] asks as propel-dev's
 //!   `confirm`: `  question (Y/n): `, `(y/N)` when the default is no.
 //!
@@ -148,6 +149,7 @@ pub enum Mode {
     Human,
     Quiet,
     Json,
+    QuietJson,
 }
 
 /// A view: what was asked for on stdout, everything else on stderr.
@@ -239,6 +241,9 @@ impl Ui {
     }
 
     pub fn warning(&mut self, msg: &str) {
+        if matches!(self.mode, Mode::Json | Mode::QuietJson) {
+            write(&self.err, &format!("{}\n", Style { color: false }.warning(msg)));
+        }
         self.emit(self.err.clone(), true, &self.err_style.warning(msg));
     }
 
@@ -265,7 +270,7 @@ impl Ui {
     pub fn spin(&mut self, message: &str) -> Spinner {
         let sink = self.err.clone();
         match self.mode {
-            Mode::Quiet => Spinner::silent(),
+            Mode::Quiet | Mode::QuietJson => Spinner::silent(),
             Mode::Human if self.tty => {
                 self.sep(&sink);
                 Spinner::live(sink, self.err_style, message)
@@ -556,14 +561,19 @@ mod tests {
     }
 
     #[test]
-    fn json_prints_only_plain_progress() {
+    fn json_prints_only_plain_warnings_and_progress() {
         let (mut ui, o, e) = view(C, Mode::Json, true);
         all_lines(&mut ui);
         let sp = ui.spin("Setting up");
         sp.substatus("step");
         sp.finish();
         assert_eq!(text(&o), "");
-        assert_eq!(text(&e), "  working\n  Setting up\n  step\n");
+        assert_eq!(text(&e), "  working\n  ⚠  careful\n  Setting up\n  step\n");
+
+        let (mut ui, o, e) = view(C, Mode::QuietJson, true);
+        all_lines(&mut ui);
+        ui.spin("Setting up").finish();
+        assert_eq!((text(&o), text(&e)), (String::new(), "  ⚠  careful\n".into()));
     }
 
     #[test]

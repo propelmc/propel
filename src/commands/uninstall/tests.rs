@@ -99,10 +99,11 @@ fn the_last_module_asks() {
         ]
     );
     assert!(
-        o.err
-            .contains("The Propel runtime stays; remove it with 'propel uninstall --all'"),
+        o.out.contains(
+            "The Propel runtime stays, with its snapshots and the worlds in its volumes. 'propel uninstall --all' removes it"
+        ),
         "{}",
-        o.err
+        o.out
     );
     assert!(t.state().engine.is_some());
 
@@ -127,8 +128,31 @@ fn without_a_terminal() {
     assert_eq!(t.run(&["uninstall", "dev"]).code, 0);
     let o = t.run(&["uninstall", "host"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(o.err.contains("The Propel runtime stays"), "{}", o.err);
+    assert!(
+        o.out.contains("'propel uninstall --all --yes' removes it"),
+        "{}",
+        o.out
+    );
     assert!(t.runner.calls().is_empty());
+
+    // Said also to who wants little or nothing to read. JSON is for programs: nobody is asked, terminal or not.
+    for flag in ["-q", "--json"] {
+        let mut t = two_modules();
+        t.interactive = true;
+        assert_eq!(t.run(&["uninstall", "dev"]).code, 0);
+        t.interactive = flag == "--json";
+        let o = t.run(&["uninstall", "host", flag]);
+        assert_eq!(o.code, 0, "{o:?}");
+        assert!(
+            o.out.contains("The Propel runtime stays, with its snapshots"),
+            "{o:?}"
+        );
+        assert!(t.prompt.asked().is_empty());
+        if flag == "--json" {
+            assert_eq!(o.json()["kept"].as_array().unwrap().len(), 1);
+            assert_eq!(t.run(&["uninstall", "--all", "--json"]).code, 14);
+        }
+    }
 
     let t = two_modules();
     let o = t.run(&["uninstall", "--all"]);
@@ -148,13 +172,6 @@ fn declining_all_removes_nothing() {
     assert_eq!(o.err, "\n  ⚠  Cancelled\n");
     assert_eq!(t.state().modules.len(), 2);
     assert!(t.runner.calls().is_empty());
-    // --json reports it as the error it is.
-    let mut t = two_modules();
-    t.interactive = true;
-    t.prompt.answer(Some(false));
-    let o = t.run(&["uninstall", "--all", "--json"]);
-    assert_eq!(o.code, 130);
-    assert_eq!(o.err_json()["error"]["code"], "cancelled");
 }
 
 #[test]
