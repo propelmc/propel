@@ -93,10 +93,12 @@ fn the_log_beside_a_socket() {
     assert_eq!(o.code, 1);
     assert!(o.err.contains("log can't be read"), "{}", o.err);
 
+    // The tests of Linux and the Mac run on Windows too, where a path gets a backslash.
+    let slashes = |s: &str| s.replace('\\', "/");
     // Linux without the service: beside the same socket.
     let o = TestEnv::new().run(&["runtime", "logs"]);
     assert!(
-        o.err.contains("no log at /run/propel/propel-serve.log"),
+        slashes(&o.err).contains("no log at /run/propel/propel-serve.log"),
         "{}",
         o.err
     );
@@ -104,7 +106,8 @@ fn the_log_beside_a_socket() {
     let t = TestEnv::new().with_os(Os::Macos);
     let o = t.run(&["runtime", "logs"]);
     let at = t.root().path().join("run/propel-serve.log");
-    assert!(o.err.contains(&at.display().to_string()), "{}", o.err);
+    let at = slashes(&at.display().to_string());
+    assert!(slashes(&o.err).contains(&at), "{}", o.err);
 }
 
 #[test]
