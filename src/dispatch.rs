@@ -60,6 +60,7 @@ pub const BUILTINS: &[&str] = &[
     "status",
     "stop",
     "prune",
+    "runtime",
     "help",
     RUN,
 ];
@@ -368,19 +369,7 @@ pub fn exec(c: &mut Command) -> std::io::Error {
 /// can't start.
 #[cfg(windows)]
 pub fn exec(c: &mut Command) -> std::io::Error {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
-    }
-    /// Handled, so this process outlives a Ctrl-C the module gets too.
-    unsafe extern "system" fn leave_to_module(_: u32) -> i32 {
-        1
-    }
-    // SAFETY: the handler only returns, and lives as long as the program. Children don't
-    // inherit it.
-    unsafe {
-        SetConsoleCtrlHandler(Some(leave_to_module), 1);
-    }
+    crate::process::leave_interrupts();
     match c.status() {
         // Not through `run`'s `u8`: a Windows exit code has 32 bits.
         #[allow(

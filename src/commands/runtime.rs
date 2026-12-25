@@ -1,0 +1,325 @@
+//! `propel runtime logs [-f] [--tail N]` and `propel runtime stop [--force] [--json]`: for trouble with the
+//! runtime itself. `propel doctor` and hints name them, `propel --help` doesn't. Both work with a runtime
+//! that doesn't answer, so they go by where it runs ([`Place`]) and don't ask it.
+//!
+//! `logs` hands this terminal to what shows the log. One that is followed until Ctrl-C ends with 0. The
+//! journal shows a user without the right to it nothing, and then `sudo` reads it.
+//!
+//! `stop` names the servers that end with the runtime and asks; a runtime that doesn't answer can't name
+//! them, which the question says. `--force` skips it. Where systemd runs it, its socket stays, so that the
+//! next command starts it again. Elsewhere the process that listens on the socket gets SIGTERM, on which it
+//! ends its servers first, and SIGKILL if it doesn't go.
+//! `--json` prints `{"schema": "propel.runtime-stop/v1", "stopped", "servers": [names] | null}`.
+
+use super::Run;
+use super::install::sudo_validate;
+use crate::cli::RuntimeCmd;
+use crate::ctx::{Ctx, Os};
+use crate::dispatch::{find_on_path, resolve_engine};
+use crate::engine::Engine;
+use crate::error::{Error, Result};
+use crate::process::{self, Cmd, Output};
+use crate::servers::{self, Server};
+use crate::state::Installed;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const UNIT: &str = "propel.service";
+const UNIT_FILE: &str = "/etc/systemd/system/propel.service";
+const SERVICE_SOCKET: &str = "/run/propel/propel.sock";
+/// Beside the socket of a runtime that no service manager started.
+const LOG: &str = "propel-serve.log";
+/// How long a runtime may take to end its servers.
+const PATIENCE: Duration = Duration::from_secs(90);
+/// The same for one that doesn't even answer.
+const SHORT_PATIENCE: Duration = Duration::from_secs(10);
+
+/// Where the runtime runs that a command here reaches.
+enum Place {
+    /// Linux: systemd's `propel.service`.
+    Service,
+    /// A process that listens on this socket.
+    Socket(PathBuf),
+    /// Windows: in WSL.
+    Wsl,
+}
+
+fn place(r: &Run) -> Result<Place> {
+    let ctx = r.ctx;
+    let socket = match r.global.host.as_deref() {
+        Some(h) => match h.strip_prefix("unix:") {
+            Some(p) => PathBuf::from(p),
+            None => {
+                return Err(Error::unsupported(format!(
+                    "This works only for a Propel runtime on this machine, not for {h}"
+                ))
+                .with_hint("Run it there, without --host and PROPEL_HOST"));
+            }
+        },
+        None => match ctx.platform.os {
+            Os::Windows => return Ok(Place::Wsl),
+            Os::Macos => ctx.root.path().join("run/propel.sock"),
+            Os::Linux => PathBuf::from(SERVICE_SOCKET),
+        },
+    };
+    let service = ctx.platform.os == Os::Linux
+        && socket == Path::new(SERVICE_SOCKET)
+        && ctx.system_path(UNIT_FILE).exists();
+    Ok(if service {
+        Place::Service
+    } else {
+        Place::Socket(socket)
+    })
+}
+
+pub fn run(r: &mut Run, c: &RuntimeCmd, state: &Result<Installed>) -> Result<u8> {
+    match c {
+        RuntimeCmd::Logs { follow, tail } => logs(r, state, *follow, *tail),
+        RuntimeCmd::Stop { force } => stop(r, state, *force),
+    }
+}
+
+/// `program` from `PATH`, which this machine has.
+fn tool(ctx: &Ctx, program: &str) -> Result<Cmd> {
+    find_on_path(ctx, program)
+        .map(Cmd::new)
+        .ok_or_else(|| Error::unsupported(format!("{program} isn't installed")))
+}
+
+fn exec(ctx: &Ctx, c: &Cmd) -> Result<Output> {
+    let o = ctx.runner.run(c, &mut |_| {});
+    o.map_err(|e| Error::io(c.display(), &e))
+}
+
+/// `c` run through sudo.
+fn as_root(ctx: &Ctx, c: Cmd) -> Result<Cmd> {
+    Ok(tool(ctx, "sudo")?.arg("--").arg(c.program).args(c.args))
+}
+
+fn not_installed() -> Error {
+    Error::unsupported("The Propel runtime isn't installed")
+        .with_hint("It comes with the first module: 'propel install dev' or 'propel install box'")
+}
+
+fn logs(r: &mut Run, state: &Result<Installed>, follow: bool, tail: u32) -> Result<u8> {
+    let ctx = r.ctx;
+    if r.global.json {
+        return Err(Error::invalid("'propel runtime logs' has no JSON output")
+            .with_hint("Run it without --json, or read the log's lines as they are"));
+    }
+    let journal = |c: Cmd| {
+        c.args(["-q", "-u", UNIT, "--no-pager", "-n"])
+            .arg(tail.to_string())
+            .args(follow.then_some("-f"))
+    };
+    let show = match place(r)? {
+        Place::Service => {
+            let c = tool(ctx, "journalctl")?;
+            let probe = c.clone().args(["-q", "-u", UNIT, "-n", "1", "-o", "cat"]);
+            if ctx.is_root() || !exec(ctx, &probe)?.stdout.is_empty() {
+                journal(c)
+            } else {
+                sudo_validate(ctx, "Reading the log of Propel's service needs root permission")?;
+                as_root(ctx, journal(c))?
+            }
+        }
+        Place::Wsl => {
+            let bin = resolve_engine(ctx, state.as_ref().ok()).ok_or_else(not_installed)?;
+            let c = Cmd::new(bin.path).env("PROPEL_HOME", Some(ctx.root.path().into()));
+            journal(c.args(["vm", "shell", "--", "journalctl"]))
+        }
+        Place::Socket(s) => {
+            let log = s.with_file_name(LOG);
+            if !log.is_file() {
+                return Err(Error::not_found(format!("There is no log at {}", log.display()))
+                    .with_hint("The Propel runtime hasn't run yet, or what started it has its log"));
+            }
+            let c = tool(ctx, "tail")?.arg("-n").arg(tail.to_string());
+            // By name: a restarted runtime begins a new file.
+            c.args(follow.then_some("-F")).arg(log)
+        }
+    };
+    if follow {
+        process::leave_interrupts();
+    }
+    let o = exec(ctx, &show.inherit())?;
+    if o.success() || (follow && process::interrupted()) {
+        Ok(0)
+    } else {
+        Err(Error::internal("The Propel runtime's log can't be read"))
+    }
+}
+
+fn stop(r: &mut Run, state: &Result<Installed>, force: bool) -> Result<u8> {
+    let ctx = r.ctx;
+    let place = place(r)?;
+    r.ui.header(&ctx.version);
+    // `Err`: it runs in some way, but there is no telling with what in it.
+    let servers = match servers::find(r, state) {
+        Ok(None) => return done(r, false, &Some(Vec::new()), "The Propel runtime isn't installed"),
+        Ok(Some(rt)) if !rt.awake => {
+            return done(r, false, &Some(Vec::new()), "The Propel runtime isn't running");
+        }
+        Ok(Some(rt)) => rt.servers().ok(),
+        Err(_) => None,
+    };
+    let question = match &servers {
+        None => Some(
+            "Stop the Propel runtime? It doesn't answer, so the servers that would end with it aren't known"
+                .to_owned(),
+        ),
+        Some(v) if v.is_empty() => None,
+        Some(v) => Some(format!(
+            "Stop the Propel runtime, and with it its servers ({})?",
+            names(v).join(", ")
+        )),
+    };
+    if let Some(q) = question.filter(|_| !force) {
+        r.confirm_stop(&q, "--force")?;
+    }
+    if matches!(place, Place::Service) && !ctx.is_root() {
+        sudo_validate(ctx, "Stopping Propel's service needs root permission")?;
+    }
+    let sp = r.ui.spin("Stopping the Propel runtime…");
+    let res = match place {
+        Place::Service => stop_service(ctx),
+        Place::Wsl => stop_wsl(r, state),
+        Place::Socket(s) => {
+            let patience = if servers.is_some() {
+                PATIENCE
+            } else {
+                SHORT_PATIENCE
+            };
+            end_listener(&s, patience)
+        }
+    };
+    sp.finish();
+    res?;
+    done(r, true, &servers, "Stopped the Propel runtime")
+}
+
+fn names(v: &[Server]) -> Vec<&str> {
+    v.iter().map(Server::name).collect()
+}
+
+fn done(r: &mut Run, stopped: bool, servers: &Option<Vec<Server>>, line: &str) -> Result<u8> {
+    if r.global.json {
+        r.json(&json!({
+            "schema": "propel.runtime-stop/v1",
+            "stopped": stopped,
+            "servers": servers.as_deref().map(names),
+        }));
+    } else if stopped {
+        r.ui.success(line, None);
+        r.ui.hint("It starts again when it is needed");
+    } else {
+        r.ui.status(line);
+    }
+    r.ui.end_view();
+    Ok(0)
+}
+
+fn stop_service(ctx: &Ctx) -> Result<()> {
+    let c = tool(ctx, "systemctl")?.args(["stop", UNIT]);
+    let c = if ctx.is_root() { c } else { as_root(ctx, c)? };
+    let o = exec(ctx, &c)?;
+    if o.success() {
+        return Ok(());
+    }
+    let mut e = Error::internal("Propel's service didn't stop");
+    for l in o.stderr_str().lines() {
+        e = e.with_detail(l);
+    }
+    Err(e)
+}
+
+fn stop_wsl(r: &Run, state: &Result<Installed>) -> Result<()> {
+    let bin = resolve_engine(r.ctx, state.as_ref().ok()).ok_or_else(not_installed)?;
+    let e = Engine::new(r.ctx, &bin.path).verbose(r.global.verbose > 0);
+    e.call(&["vm", "stop", "--force", "--json"], &mut |_| {})
+        .map(drop)
+}
+
+/// Ends the process that listens on `socket`: asked first, and after `patience` made to.
+#[cfg(unix)]
+fn end_listener(socket: &Path, patience: Duration) -> Result<()> {
+    let pid = listener(socket).map_err(|e| Error::io(socket.display(), &e))?;
+    let signal = |s| {
+        // SAFETY: kill has no preconditions; `pid` is one process, as it is over 1.
+        match unsafe { libc::kill(pid, s) } {
+            0 => Ok(true),
+            _ => match std::io::Error::last_os_error() {
+                e if e.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+                e if e.raw_os_error() == Some(libc::EPERM) => {
+                    Err(Error::unsupported("The Propel runtime belongs to another user")
+                        .with_hint("Run the same command as that user, or as root"))
+                }
+                e => Err(Error::io("the Propel runtime", &e)),
+            },
+        }
+    };
+    let gone_within = |t: Duration| -> Result<bool> {
+        let end = std::time::Instant::now() + t;
+        while signal(0)? {
+            if std::time::Instant::now() >= end {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(true)
+    };
+    if !signal(libc::SIGTERM)? || gone_within(patience)? {
+        return Ok(());
+    }
+    signal(libc::SIGKILL)?;
+    if gone_within(SHORT_PATIENCE)? {
+        return Ok(());
+    }
+    Err(Error::internal("The Propel runtime didn't stop"))
+}
+
+#[cfg(not(unix))]
+fn end_listener(socket: &Path, _: Duration) -> Result<()> {
+    Err(Error::unsupported(format!(
+        "{} can't be reached here",
+        socket.display()
+    )))
+}
+
+/// The process that listens on `socket`.
+#[cfg(unix)]
+fn listener(socket: &Path) -> std::io::Result<libc::pid_t> {
+    use std::os::fd::AsRawFd;
+    let s = std::os::unix::net::UnixStream::connect(socket)?;
+    #[cfg(target_os = "macos")]
+    let (level, name, mut peer) = (libc::SOL_LOCAL, libc::LOCAL_PEERPID, 0 as libc::pid_t);
+    #[cfg(not(target_os = "macos"))]
+    let (level, name, mut peer) = (
+        libc::SOL_SOCKET,
+        libc::SO_PEERCRED,
+        libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        },
+    );
+    let mut len = size_of_val(&peer) as libc::socklen_t;
+    // SAFETY: `peer` is what the option fills in, and `len` its size.
+    let ok = unsafe { libc::getsockopt(s.as_raw_fd(), level, name, (&raw mut peer).cast(), &mut len) };
+    if ok != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let peer = peer.pid;
+    // 0 is a process that can't be seen from here, 1 a service manager that holds the socket for it.
+    if peer <= 1 {
+        return Err(std::io::Error::other(
+            "another program started the Propel runtime there: stop it with that",
+        ));
+    }
+    Ok(peer)
+}
+
+#[cfg(test)]
+mod tests;

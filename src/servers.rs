@@ -1,5 +1,5 @@
-//! What runs in the Propel runtime and what it keeps, whoever made it: what `propel status`, `stop`
-//! and `prune` go by.
+//! What runs in the Propel runtime and what it keeps, whoever made it: what `propel status`, `stop`,
+//! `prune` and `runtime stop` go by.
 //!
 //! [`find`] looks for the runtime and never wakes it (`connect --no-start`). What is asked of it then goes
 //! to the address that it gave, so nothing starts or replaces a daemon in between either.

@@ -1,11 +1,12 @@
 //! The built-in commands (spec §3.4): `install`, `update`, `uninstall`, `config`, `doctor`,
-//! `version`, `status`, `stop` and `prune`. Each takes a [`Run`] (the context, the
+//! `version`, `status`, `stop`, `prune` and `runtime`. Each takes a [`Run`] (the context, the
 //! global flags, the view and stdout) and returns its exit code, or the error `lib.rs::run` prints.
 
 pub mod config;
 pub mod doctor;
 pub mod install;
 pub mod prune;
+pub mod runtime;
 pub mod status;
 pub mod stop;
 pub mod uninstall;

@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -230,6 +231,47 @@ impl Runner for RealRunner {
             timed_out,
         })
     }
+}
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// From here on a Ctrl-C is for the child that has this terminal: this process outlives it, to say how it
+/// went ([`interrupted`]). Not ignored, which a child would inherit.
+pub fn leave_interrupts() {
+    #[cfg(unix)]
+    {
+        extern "C" fn noted(_: libc::c_int) {
+            INTERRUPTED.store(true, Ordering::Relaxed);
+        }
+        // SAFETY: the handler only stores to an atomic, and lives as long as the program.
+        unsafe {
+            libc::signal(
+                libc::SIGINT,
+                noted as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32)
+            -> i32;
+        }
+        unsafe extern "system" fn noted(_: u32) -> i32 {
+            INTERRUPTED.store(true, Ordering::Relaxed);
+            1
+        }
+        // SAFETY: as above.
+        unsafe {
+            SetConsoleCtrlHandler(Some(noted), 1);
+        }
+    }
+}
+
+/// Whether a Ctrl-C came since [`leave_interrupts`].
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]

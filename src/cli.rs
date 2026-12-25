@@ -93,6 +93,9 @@ pub enum Cmd {
     Doctor,
     #[command(about = PLATFORM[8].1)]
     Version,
+    /// Look at the Propel runtime's log, or stop it, when something is wrong with it
+    #[command(subcommand)]
+    Runtime(RuntimeCmd),
     /// Print the help of a command
     Help {
         #[arg(value_name = "COMMAND")]
@@ -120,6 +123,26 @@ pub struct PruneArgs {
     /// Remove also the snapshots that still work: the next server is slower, as its snapshot is made again
     #[arg(long)]
     pub all: bool,
+}
+
+/// Not in `--help`: for trouble, when `propel doctor` or a hint names it.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RuntimeCmd {
+    /// Show the Propel runtime's log
+    Logs {
+        /// Go on with new lines, until Ctrl-C
+        #[arg(long, short)]
+        follow: bool,
+        /// Only the last N lines
+        #[arg(long, value_name = "N", default_value_t = 200)]
+        tail: u32,
+    },
+    /// Stop the Propel runtime with all its servers; it starts again when it is needed
+    Stop {
+        /// Stop it also while servers run, without asking
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -280,6 +303,8 @@ mod tests {
         );
         assert!(o.out.contains("Options:\n      --json"));
         assert!(!o.out.contains("engine"));
+        // For trouble only: a hint names it.
+        assert!(!o.out.contains("\n  runtime "), "{}", o.out);
         // `help` is the same.
         assert_eq!(t.run(&["help"]).out, o.out);
     }

@@ -23,7 +23,7 @@ is too.
 ## Dispatch
 
 `propel <name> args…` (dispatch.rs): a built-in (`install`, `update`, `uninstall`, `config`,
-`doctor`, `version`, `status`, `stop`, `prune`, `help`) runs in-process (`propel help box start` is `propel box start --help`);
+`doctor`, `version`, `status`, `stop`, `prune`, `runtime`, `help`) runs in-process (`propel help box start` is `propel box start --help`);
 `run` is `propel box run`, everything after it passed to the `box` module untouched (`propel run
 --help` is Box's help; without Box, `propel run` says to `propel install box`); `engine` is
 refused; anything else is a module, found as `PROPEL_MODULE_<NAME>`, then the installed one, then `propel-<name>` on `PATH`, and run
@@ -56,12 +56,13 @@ back and, when the previous one had been set up, its setup runs again (commands/
 
 ## What runs
 
-`status`, `stop` and `prune` are for everybody who has the runtime because of a module. They ask
+`status`, `stop`, `prune` and `runtime` are for everybody who has the runtime because of a module. They ask
 it through its machine CLI (`connect --no-start`, `ls`, `kill`, `snapshots`; servers.rs), so `propel` needs no
 HTTP client. Looking and stopping never wake a runtime, and one that doesn't answer is an error after ten
 seconds; `prune` does wake it. Whose a server is it says itself (`owner`), else its name or its snapshot's
 does. `propel` ends and removes only what belongs to its modules; another program's server ends only by its
-name and after a question.
+name and after a question. `runtime logs` and `runtime stop` go by where the runtime runs (systemd, WSL, a
+socket) and work when it hangs.
 
 ## Removal
 

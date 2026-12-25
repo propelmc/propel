@@ -398,3 +398,30 @@ fn windows_runs_cmd_modules() {
     assert_eq!(code, 3, "{err}");
     assert_eq!(out.trim(), "host a");
 }
+
+/// Ctrl-C is how following a log ends, not a failure.
+#[cfg(unix)]
+#[test]
+fn a_followed_log_ends_well_with_ctrl_c() {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    let t = TestEnv::new();
+    path_script(&t, "tail", "echo a line\nexec sleep 60");
+    std::fs::write(t.dir.path().join("propel-serve.log"), "").unwrap();
+    let mut c = propel(&t);
+    c.arg("--host")
+        .arg(format!("unix:{}/propel.sock", t.dir.path().display()))
+        .args(["runtime", "logs", "-f"])
+        .stdout(std::process::Stdio::piped())
+        .process_group(0);
+    let mut child = c.spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "a line\n");
+    let group = libc::pid_t::try_from(child.id()).unwrap();
+    // SAFETY: the group is the child's own, which hasn't been waited for.
+    unsafe { libc::kill(-group, libc::SIGINT) };
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

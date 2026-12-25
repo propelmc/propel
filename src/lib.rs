@@ -111,6 +111,7 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
         Some(Cmd::Status) => commands::status::run(&mut r, &state),
         Some(Cmd::Stop(a)) => commands::stop::run(&mut r, a, &state),
         Some(Cmd::Prune(a)) => commands::prune::run(&mut r, a, &state),
+        Some(Cmd::Runtime(c)) => commands::runtime::run(&mut r, c, &state),
         Some(Cmd::Version) => commands::version::run(&mut r, &state),
     };
     match result {

@@ -53,6 +53,8 @@ pub struct VersionInfo {
     pub api: u32,
 }
 
+/// What is wrong with one that let its time run out ([`Engine::within`]).
+pub const HANGS: &str = "the Propel runtime doesn't answer";
 /// What to do about a runtime that doesn't answer.
 pub const DOCTOR: &str = "Run 'propel doctor' to see what is wrong";
 
@@ -63,7 +65,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("propel-engine vm destroy", "propel uninstall --all"),
     ("propel-engine vm start", "propel doctor"),
     ("propel-engine vm status", "propel doctor"),
-    ("propel-engine vm stop", "propel doctor"),
+    ("propel-engine vm stop", "propel runtime stop"),
     ("propel-engine setup", "propel update runtime"),
     ("propel-engine uninstall", "propel uninstall --all"),
     ("propel-engine doctor", "propel doctor"),
@@ -228,9 +230,7 @@ impl<'a> Engine<'a> {
                 .with_hint("Reinstall it: 'propel update runtime'")
             })?;
         if o.timed_out {
-            return Err(
-                Error::new(code::DAEMON_UNREACHABLE, "the Propel runtime doesn't answer").with_hint(DOCTOR),
-            );
+            return Err(Error::new(code::DAEMON_UNREACHABLE, HANGS).with_hint(DOCTOR));
         }
         Ok(o)
     }
@@ -502,7 +502,7 @@ mod tests {
             serde_json::json!({
                 "remedy": "propel update runtime",
                 "id": "propel (run `propel update runtime` first)",
-                "dependents": ["propel doctor", 3],
+                "dependents": ["propel runtime stop", 3],
                 "n": 2,
             })
         );
