@@ -49,7 +49,7 @@ release's `SHA256SUMS` (and its signature, when `minisign` is installed).
 
 All modules share one engine (solver.rs): every module must need the same engine API; the engine
 must be at least the highest `engine.min`. `install` keeps an engine that satisfies that,
-`update engine` moves to the newest release that does and always sets the host up again (the
+`update runtime` moves to the newest release that does and always sets the host up again (the
 engine's "not set up" remedies point there). A new engine is set up (`setup`: through `sudo` on
 Linux, after asking) and checked (`version`, `connect --no-start`); if either fails it is rolled
 back and, when the previous one had been set up, its setup runs again (commands/install.rs).

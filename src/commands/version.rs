@@ -82,7 +82,7 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
             let note = if engine["version"].as_str() == Some(sv) {
                 format!("{sv} (the Linux service runs it)")
             } else {
-                format!("{sv}: the Linux service runs another version; 'propel update engine' sets it up")
+                format!("{sv}: the Linux service runs another version; 'propel update runtime' sets it up")
             };
             r.ui.info("Service", &note);
         }

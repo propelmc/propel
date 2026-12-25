@@ -105,7 +105,7 @@ sees.
 5. A command that has no JSON says so and ends with 14. It never prints text instead. Only `--help` and
    `--version` are always text.
 6. Colours and moving lines only on a terminal, and never with `NO_COLOR`.
-7. `-q` prints only results and errors. `-v` adds the runtime's own words.
+7. `-q` prints only results, warnings and errors. `-v` adds the runtime's own words.
 
 ## Errors
 

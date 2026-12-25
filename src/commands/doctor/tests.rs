@@ -108,7 +108,7 @@ fn warnings_and_failures() {
     assert_eq!(o.code, 1);
     assert!(o.out.contains("✗  1 check failed"), "{}", o.out);
     assert!(o.out.contains("Propel runtime isn't running"), "{}", o.out);
-    assert!(o.out.contains("propel update engine"));
+    assert!(o.out.contains("propel update runtime"));
     assert!(!format!("{o:?}").contains("propel-engine"));
     t.runner.on_engine("doctor", |_| Output::failed(1, "garbage"));
     let o = t.run(&["doctor"]);
@@ -375,7 +375,7 @@ fn statuses_and_rows() {
         &serde_json::json!({"id": "a", "fix": "run `propel-engine setup`"}),
     );
     assert_eq!(r.title, "a");
-    assert_eq!(r.fix.as_deref(), Some("run `propel update engine`"));
+    assert_eq!(r.fix.as_deref(), Some("run `propel update runtime`"));
     let mut t = healthy();
     let mut s = t.state();
     s.modules

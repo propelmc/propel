@@ -10,7 +10,7 @@
 //!   macOS, which this `propel` can't change any more: either way it says how to get one that hasn't.
 //!
 //! An engine refusal because servers are running becomes "Stop running Propel servers first"; "not set
-//! up" points to `propel update engine` when modules are installed, else to `propel install dev`.
+//! up" points to `propel update runtime` when modules are installed, else to `propel install dev`.
 
 use super::Run;
 use crate::cli::ConfigArgs;
@@ -25,14 +25,14 @@ use serde_json::json;
 /// What a bare `propel config` says where there is no VM.
 pub const NATIVE: &str = "Propel runs natively here, with no VM resource cap.";
 /// What it says of a runtime on macOS that has one.
-const IN_VM: &str = "This version of the Propel runtime still runs in a Linux VM. Run 'propel update engine' for one that runs natively, with no VM to configure.";
+const IN_VM: &str = "This version of the Propel runtime still runs in a Linux VM. Run 'propel update runtime' for one that runs natively, with no VM to configure.";
 /// What it adds on Windows.
 const WINDOWS_SHAPE: &str = "Memory and CPUs are WSL's: set them under [wsl2] in %UserProfile%\\.wslconfig, then run 'wsl --shutdown'. Here, --idle-timeout DUR|off sets how long an idle Propel waits before it sleeps.";
 
 /// Where to go when the runtime isn't there or isn't set up.
 fn set_up_hint(st: Option<&Installed>) -> &'static str {
     if st.is_some_and(|s| !s.modules.is_empty()) {
-        "Run 'propel update engine' to set it up again"
+        "Run 'propel update runtime' to set it up again"
     } else {
         "Run 'propel install dev' to get started"
     }
@@ -213,11 +213,21 @@ mod tests {
             let o = t.run(&["config"]);
             assert_eq!(o.code, 0, "{o:?}");
             assert_eq!(o.out.contains("runs natively here"), native, "{}", o.out);
-            assert_eq!(o.out.contains("Run 'propel update engine'"), !native, "{}", o.out);
+            assert_eq!(
+                o.out.contains("Run 'propel update runtime'"),
+                !native,
+                "{}",
+                o.out
+            );
             assert_eq!(t.run(&["config", "--json"]).json()["native"], native);
             let o = t.run(&["config", "--idle-timeout", "off"]);
             assert_eq!(o.code, 14);
-            assert_eq!(o.err.contains("Run 'propel update engine'"), !native, "{}", o.err);
+            assert_eq!(
+                o.err.contains("Run 'propel update runtime'"),
+                !native,
+                "{}",
+                o.err
+            );
         }
     }
 
@@ -286,14 +296,14 @@ mod tests {
             "{}",
             o.err
         );
-        // With a module installed, setting up again is `propel update engine`.
+        // With a module installed, setting up again is `propel update runtime`.
         let t = windows_with_engine();
         let mut s = t.state();
         t.installed_module(&mut s, "dev", "0.1.0", "0.2.0");
         t.save_state(&s);
         t.runner.on_engine("vm", absent);
         let o = t.run(&["config"]);
-        assert!(o.err.contains("Run 'propel update engine'"), "{}", o.err);
+        assert!(o.err.contains("Run 'propel update runtime'"), "{}", o.err);
 
         t.runner.on_engine("vm", |_| Output::failed(1, "boom"));
         assert_eq!(t.run(&["config"]).code, 1);

@@ -16,7 +16,7 @@
 //!    `sudo <engine> setup --json`. Linux counts as set up when a root-owned
 //!    `/usr/local/lib/propel/propel-engine` (or `/usr/local/bin/propel-engine`,
 //!    [`system_engines`]) is the active version and `propel.socket` is enabled; macOS and
-//!    Windows when `engine.provisioned` is the active version. `propel update engine` sets the
+//!    Windows when `engine.provisioned` is the active version. `propel update runtime` sets the
 //!    host up again whatever it looks like (`force`): the engine's own remedies point there.
 //! 5. A new engine is checked (`version --json`, `connect --no-start --json`). Any failure in 3–5
 //!    removes what this install created and leaves `installed.json` as it was, so the previous
@@ -298,7 +298,7 @@ pub fn system_engine(ctx: &Ctx) -> Option<PathBuf> {
 }
 
 /// Whether the host must be (re)provisioned for `e` (always when `changed`: a new engine, or
-/// `propel update engine` asking for it).
+/// `propel update runtime` asking for it).
 pub fn needs_setup(ctx: &Ctx, e: &EngineState, changed: bool) -> bool {
     if changed {
         return true;

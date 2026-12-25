@@ -35,7 +35,7 @@ pub struct Global {
     /// Print one JSON object on stdout (an error as JSON on stderr)
     #[arg(long, global = true)]
     pub json: bool,
-    /// Print only results and errors
+    /// Print only results, warnings and errors
     #[arg(long, short, global = true)]
     pub quiet: bool,
     /// Show more detail (repeat for more)
@@ -102,8 +102,7 @@ pub struct InstallArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct UpdateArgs {
-    /// What to update: a module, `cli` (propel itself) or `engine` (the runtime); everything
-    /// when omitted
+    /// What to update: a module, `cli` (propel itself) or `runtime`; everything when omitted
     #[arg(value_name = "TARGET")]
     pub target: Option<String>,
     /// Only show what would be updated

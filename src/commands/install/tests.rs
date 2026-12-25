@@ -588,7 +588,7 @@ fn setup_failure_rolls_back() {
         "{}",
         o.err
     );
-    assert!(o.err.contains("propel update engine"));
+    assert!(o.err.contains("propel update runtime"));
     assert!(!o.err.contains("propel-engine"));
     let after = t.state();
     assert_eq!(after.engine.unwrap().active, "0.2.0");

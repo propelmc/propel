@@ -272,7 +272,7 @@ fn compat(r: &Run, s: &Installed) -> Row {
             Status::Fail,
             "no Propel runtime is installed",
         )
-        .fix("propel update engine");
+        .fix("propel update runtime");
     };
     let checked = crate::commands::install::needs(s, None, None)
         .and_then(|n| solver::requirement(&n))
@@ -328,7 +328,7 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
                 Status::Fail,
                 format!("{} is missing", bin.path.display()),
             )
-            .fix("propel update engine"),
+            .fix("propel update runtime"),
         ];
     }
     let e = Engine::new(ctx, &bin.path).host(r.global.host.as_deref());
@@ -347,7 +347,7 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
                 Status::Fail,
                 format!("couldn't run: {}", err.message),
             )
-            .fix(err.hint.unwrap_or_else(|| "propel update engine".to_owned())),
+            .fix(err.hint.unwrap_or_else(|| "propel update runtime".to_owned())),
         ),
     }
     rows.push(match e.connect_no_start() {
@@ -376,7 +376,7 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
             };
             // Who reads this has just run it.
             let hint = err.hint.filter(|h| h != engine::DOCTOR);
-            let fix = hint.unwrap_or_else(|| "propel update engine".to_owned());
+            let fix = hint.unwrap_or_else(|| "propel update runtime".to_owned());
             row("runtime", "connect", "Propel runtime", status, err.message).fix(fix)
         }
     });

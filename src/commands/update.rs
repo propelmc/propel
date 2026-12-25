@@ -3,7 +3,7 @@
 //! - No target: every installed module, then the engine, then `propel` itself.
 //! - A module: its latest release, through install's steps. The engine moves only when the
 //!   new version's `engine.min` needs it (keep-if-satisfied: no `assets_hash` churn).
-//! - `engine`: the newest engine every installed module accepts (solver.rs `Policy::Newest`),
+//! - `runtime`: the newest engine every installed module accepts (solver.rs `Policy::Newest`),
 //!   with a warning that cached snapshots may be rebuilt. The host is always set up again for
 //!   it (setup is idempotent): the engine's "not set up" remedies point here.
 //! - `cli`: `propel` itself (below).
@@ -51,7 +51,7 @@ pub fn parse_target(t: Option<&str>, state: &state::Installed) -> Result<Target>
     match t {
         None => Ok(Target::All),
         Some("cli") => Ok(Target::Cli),
-        Some("engine") => Ok(Target::Engine),
+        Some("runtime") => Ok(Target::Engine),
         Some(name) => {
             let spec = install::parse_spec(name)?;
             if spec.version.is_some() {
@@ -209,7 +209,7 @@ pub fn update_engine(r: &mut Run, txn: &mut Txn, yes: bool, explicit: bool) -> R
             old.active
         ));
     }
-    // An explicit `propel update engine` sets the host up again: the engine's remedies for a
+    // An explicit `propel update runtime` sets the host up again: the engine's remedies for a
     // host that isn't (or no longer) set up point here.
     install::activate_engine(r, &mut step, yes, explicit)?;
     if step.after != txn.state.engine {
@@ -314,7 +314,7 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
             // the latest for them (none at all when there is no active one).
             Ok(fits.then_some(m.version).or_else(|| active.map(str::to_owned)))
         })();
-        rows.push(check_row("engine", active, latest));
+        rows.push(check_row("runtime", active, latest));
     }
     if matches!(target, Target::All | Target::Cli) {
         rows.push(check_row(
@@ -331,7 +331,7 @@ fn check(r: &mut Run, target: &Target, st: &state::Installed) -> Result<u8> {
     let mut any = false;
     for row in &rows {
         let name = match row["component"].as_str().unwrap_or("") {
-            "engine" => "Propel runtime".to_owned(),
+            "runtime" => "Propel runtime".to_owned(),
             "cli" => "propel".to_owned(),
             n => manifest::title(n),
         };

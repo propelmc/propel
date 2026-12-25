@@ -6,7 +6,7 @@
 //!
 //! Users never see the engine: an engine error is relayed with its code (`propel`'s exit code for it),
 //! but its message and remedy are rewritten into `propel` terms by [`translate`] (`propel-engine
-//! setup` → `propel update engine`, `propel-engine vm config` → `propel config`, …), and any
+//! setup` → `propel update runtime`, `propel-engine vm config` → `propel config`, …), and any
 //! other mention of `propel-engine` becomes "the Propel runtime". Every string in the error's
 //! `details` is translated too (`--json` prints them), and `--verbose` adds the engine's error
 //! code as a detail line. Through `sudo`, the engine's path follows `--`, so no path is read
@@ -57,19 +57,19 @@ pub const DOCTOR: &str = "Run 'propel doctor' to see what is wrong";
 /// Engine commands mapped to what a user runs instead, longest first.
 const COMMANDS: &[(&str, &str)] = &[
     ("propel-engine vm config", "propel config"),
-    ("propel-engine vm upgrade", "propel update engine"),
+    ("propel-engine vm upgrade", "propel update runtime"),
     ("propel-engine vm destroy", "propel uninstall --all"),
     ("propel-engine vm start", "propel doctor"),
     ("propel-engine vm status", "propel doctor"),
     ("propel-engine vm stop", "propel doctor"),
-    ("propel-engine setup", "propel update engine"),
+    ("propel-engine setup", "propel update runtime"),
     ("propel-engine uninstall", "propel uninstall --all"),
     ("propel-engine doctor", "propel doctor"),
     ("propel-engine version", "propel version"),
     ("propel-engine kill", "stop your running Propel servers"),
     ("propel vm config", "propel config"),
     ("propel vm", "propel doctor"),
-    ("propel setup", "propel update engine"),
+    ("propel setup", "propel update runtime"),
 ];
 
 /// The engine's subcommands: `propel-engine <one of these>` is a command line, not a sentence
@@ -209,7 +209,7 @@ impl<'a> Engine<'a> {
                     "the Propel runtime ({}) can't be run: {e}",
                     self.path.display()
                 ))
-                .with_hint("Reinstall it: 'propel update engine'")
+                .with_hint("Reinstall it: 'propel update runtime'")
             })
     }
 
@@ -361,7 +361,10 @@ mod tests {
 
     #[test]
     fn translates_engine_commands() {
-        assert_eq!(translate("sudo propel-engine setup --ci"), "propel update engine");
+        assert_eq!(
+            translate("sudo propel-engine setup --ci"),
+            "propel update runtime"
+        );
         assert_eq!(
             translate("propel-engine vm config --idle-timeout 1h"),
             "propel config"
@@ -372,7 +375,7 @@ mod tests {
         );
         assert_eq!(translate("propel-engine debug bundle"), "propel doctor");
         assert_eq!(translate("propel vm upgrade"), "propel doctor");
-        assert_eq!(translate("propel setup"), "propel update engine");
+        assert_eq!(translate("propel setup"), "propel update runtime");
         assert_eq!(
             translate(
                 "propel runs 2 instances; let them finish or `propel-engine kill --all`, then this again"
@@ -381,7 +384,7 @@ mod tests {
         );
         assert_eq!(
             translate("nothing set up (`propel-engine setup` first)"),
-            "nothing set up (`propel update engine` first)"
+            "nothing set up (`propel update runtime` first)"
         );
         assert_eq!(translate("keep `ls -la` as is"), "keep `ls -la` as is");
         assert_eq!(
@@ -463,14 +466,14 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code, "env_unsupported");
         assert_eq!(e.exit_code(), 13);
-        assert_eq!(e.message, "KVM is missing: run `propel update engine`");
-        assert_eq!(e.hint.as_deref(), Some("propel update engine"));
+        assert_eq!(e.message, "KVM is missing: run `propel update runtime`");
+        assert_eq!(e.hint.as_deref(), Some("propel update runtime"));
         assert_eq!(e.detail, ["the Propel runtime's error: env_unsupported"]);
         assert_eq!(
             *e.details,
             serde_json::json!({
-                "remedy": "propel update engine",
-                "id": "propel (run `propel update engine` first)",
+                "remedy": "propel update runtime",
+                "id": "propel (run `propel update runtime` first)",
                 "dependents": ["propel doctor", 3],
                 "n": 2,
             })
