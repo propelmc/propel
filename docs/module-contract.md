@@ -1,0 +1,154 @@
+# The module contract
+
+`propel` is one command in front of several programs. Each is a **module** in a repository of its own:
+`propel box …` runs `propel-box …`, `propel dev …` runs `propel-dev …`. To whoever types them they are one
+tool, so they behave as one. These are the rules that every module follows, and `propel` itself too.
+
+[`scripts/check-module.sh`](../scripts/check-module.sh) checks what can be checked without a server. Every
+module's CI runs it.
+
+## How `propel` runs a module
+
+`propel NAME ARGS…` runs the module's program with `ARGS…` as they are, in place of itself. What the user
+gave before the name comes as variables:
+
+| Variable | Means |
+|---|---|
+| `PROPEL_JSON=1`, `PROPEL_QUIET=1`, `PROPEL_VERBOSE=N` | `--json`, `--quiet`, `--verbose` given N times |
+| `PROPEL_HOST` | `--host` |
+| `PROPEL_HOME` | Propel's home |
+| `PROPEL_BIN` | the `propel` that runs the module |
+| `PROPEL_ENGINE` | the runtime's program, which only programs run |
+
+A variable means the same as its option. The option wins.
+
+`propel doctor` runs `PROGRAM --doctor --json`, for ten seconds at most. The answer is
+`{"checks": [{"id", "title", "status", "summary", "fix"?, "detail"?}]}`. An `id` begins with the module's
+name and a dot (`box.runtime`). `status` is `pass`, `warn`, `fail` or `skip`. The exit code is 1 when a check
+failed. It never wakes a sleeping runtime.
+
+`PROGRAM --version` prints `propel-NAME VERSION`.
+
+## Exit codes
+
+The exit code follows from the error's code alone, and is the same in every module. They begin at 10, as
+`propel box run -- COMMAND` ends with the command's own code, and test tools use the low ones.
+
+| Exit code | Means | Error codes |
+|---|---|---|
+| 0 | It worked. Also the normal end by Ctrl-C of something that runs until Ctrl-C | |
+| 1 | A bug in Propel, or a failed check of `doctor` | `internal`, and every code that isn't in this table |
+| 10 | The check failed: `--expect` didn't come, or not in time | `expect_not_matched`, `timeout` |
+| 11 | The server didn't get up, or crashed. Also a failed download | `boot_failed`, `restore_failed`, `guest_crashed`, `step_failed`, `snapshot_stale`, `unsupported_snapshot`, `flush_failed`, `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` |
+| 12 | The user's plugin didn't build, load or start | `build_failed`, `plugin_failed`, `plugin_load_failed` |
+| 13 | Propel itself: not there, too old, full or busy | `daemon_unreachable`, `unauthorized`, `version_mismatch`, `capacity_exhausted`, `env_unsupported`, `not_implemented`, `infra_kvm_entry_failed`, `in_use` |
+| 14 | Something is wrong in the command or in `propel.toml` | `invalid_argument`, `recipe_invalid`, `not_found`, `name_conflict`, `durable_ineligible` |
+| 130, 143 | Stopped by Ctrl-C or SIGTERM before the end. 130 also when a question was answered with no | `cancelled` |
+| any | In `propel box run -- COMMAND`: the command's own. 126: it couldn't be run, 127: it wasn't found | |
+
+A new error code gets its place in this table first. The runtime has exit codes of its own, which no user
+sees.
+
+## Commands and options
+
+1. Every module takes `--json`, `-q`/`--quiet`, `-v`/`--verbose`, `--host URL`, `-h`/`--help` and `--version`,
+   before and after its subcommand. After a `--`, everything belongs to the command that follows it.
+2. `help` is `--help`, and `help SUBCOMMAND` is `SUBCOMMAND --help`. The help lists the subcommands under
+   `Commands:`, a line for each: two spaces, the name, two spaces or more, what it does.
+3. One word has one meaning:
+
+   | Word | Means | Don't say |
+   |---|---|---|
+   | runtime | the program behind all modules | engine, daemon, Propel server |
+   | server | a Minecraft server that runs, whoever started it | instance |
+   | box | a server that `propel box` started | |
+   | session | a running `propel dev` | |
+   | snapshot | a saved server that others start from | base, base server; layer only with `-v` and in docs of the inside |
+   | recipe | a `propel.toml` | |
+   | dev world | what `propel dev` keeps between servers | |
+
+4. One option has one meaning. Who needs it takes this one:
+
+   | Option | Means |
+   |---|---|
+   | `--name NAME` | what the thing is called |
+   | `-y`, `--yes` | don't ask |
+   | `--force` | also if it is in use |
+   | `--all` | every one of them |
+   | `--eula` | I accept Minecraft's EULA |
+   | `--recipe PATH` | the server from this recipe |
+   | `--project [DIR]` | the server and the plugin of this project |
+   | `--mem SIZE` | the server's memory (`memory_mib` in a recipe) |
+   | `--refresh` | look for newer builds |
+   | `--no-layers` | build the server as a whole |
+   | `--no-cache` | build it anew, and keep nothing |
+   | `--timeout DUR` | how long the thing may take |
+   | `--wait-capacity DUR` | how long to wait for room |
+   | `-f`, `--follow` and `--tail N` | go on with new lines, and only the last N. For logs only |
+
+5. `-q`, `-v`, `-h`, `-y` and `-f` are the only short forms.
+6. The same act has the same verb: `run`, `start`, `stop`, `exec`, `logs`, `cp`, `ls`, `prune`, `status`.
+7. A duration is `500ms`, `30s` or `1m30s`; a bare number is seconds. A size is `512M` or `2G`; a bare number
+   is MiB. What is printed says `MiB` and `GiB`.
+8. A server is written `paper@1.21.11`, wherever one is named.
+
+## Output
+
+1. What was asked for goes to stdout. Everything else goes to stderr: progress, hints, warnings, errors.
+2. With `--json` a command prints exactly one object, on one line. On success it is on stdout. On failure it
+   is on stderr, after any progress:
+   `{"error": {"code", "message", "retryable", "details"?, "hint"?}}`. `retryable` says whether the same
+   command can work later with nothing changed.
+3. A command with a report (`run`, `doctor`) prints it on stdout in both cases, with the error in it and
+   nothing after it.
+4. In `propel box run --json -- COMMAND` stdout is the command's. The report is the last line of stderr.
+5. A command that has no JSON says so and ends with 14. It never prints text instead. Only `--help` and
+   `--version` are always text.
+6. Colours and moving lines only on a terminal, and never with `NO_COLOR`.
+7. `-q` prints only results and errors. `-v` adds the runtime's own words.
+
+## Errors
+
+1. One sentence says what is wrong, in the user's words. One line after it says what to do.
+2. A command in that line shows or fixes this very case. Run it before you write it down.
+3. The same problem has the same line in every module:
+
+   | Problem | Line |
+   |---|---|
+   | The runtime isn't installed | `Install it with 'propel install MODULE'` |
+   | The runtime doesn't answer | `Run 'propel doctor' to see what is wrong` |
+   | Runtime and module don't fit together | `Run 'propel update'` |
+   | No room for a server | `'propel status' shows what is running` |
+   | The disk is full | `'propel prune --all' frees what can be made again` |
+   | A download failed | `Try again. Is the network up?` |
+   | The EULA isn't accepted | `Accept it (https://aka.ms/MinecraftEULA) with --eula, or with eula = true in propel.toml` |
+
+4. Nobody is told to run `propel-engine`.
+
+## Defaults and questions
+
+1. A default that the user's plugin can feel (memory, CPUs, Paper version, world, network) is the runtime's.
+   A module with a good reason for another one prints the value and where to change it, each time.
+2. A default that is only about speed is the module's own business.
+3. What a module found by itself (a recipe, a jar, a world) is printed with its path and its age.
+4. Without a terminal nobody is asked. A command that needs an answer ends with 14 and names the option that
+   gives it.
+5. Ask before deleting what can't be made again. Don't ask otherwise.
+
+## Borders
+
+1. A module changes only its own servers and snapshots. It gives its name to the runtime as their `owner`.
+   Only `propel` itself may end any of them, when the user asks for it.
+2. Everybody may show everything, with its owner and how to stop it.
+3. Propel's own files are in its home, a project's are in `.propel/`, which is never committed, and what is to
+   be committed is beside `propel.toml`. Each file has one writer. Others may read these:
+
+   | File | Writer | What others may read in it |
+   |---|---|---|
+   | `.propel/session.json` | `propel dev` | `server`: the id of the server that the plugin runs on, or none. `working`: another is being made. `crashed`: there is none because it stopped by itself |
+   | `.propel/dev-world/` | `propel dev` | `NAME/`: the world, with its nether, end and players. `@plugins/PLUGIN/`: a plugin's data |
+   | `build/propel/metadata.json` | `propel dev`'s Gradle plugin | `jarPath`: the built plugin, relative to the project. `pluginName`, `version` |
+
+4. A new key in `propel.toml` works in every module, or the module says that it leaves it out.
+5. Every command in a README or a help text is run in CI. One that needs a server is run at least up to where
+   it asks the runtime.

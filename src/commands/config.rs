@@ -1,13 +1,13 @@
-//! `propel config [--idle-timeout DUR|off]` (spec §3.4): how long Propel stays awake unused, where
-//! that is the user's to say.
+//! `propel config [--idle-timeout DUR|off]` (spec §3.4): what Propel uses on this machine, and how
+//! long it stays awake unused, where that is the user's to say.
 //!
 //! - **Windows:** `<engine> vm config --json` with the flag, if given. Memory and CPUs are WSL's, set
 //!   in `%UserProfile%\.wslconfig`, which a bare `propel config` explains. The engine answers with its
 //!   `VmStatus` (`name`, `status`, …), which has no idle timeout: `Idle sleep` (and `idle_timeout` in
 //!   `--json`) is the value just set. The VM is named only with `--verbose`.
-//! - **Linux, macOS:** Propel runs natively, without a VM to size or to keep awake: no flag prints
-//!   that, `--idle-timeout` is an error. A runtime before 0.4 has a VM on macOS (old_vm.rs), which this
-//!   `propel` can't change any more: either way it says how to get one that hasn't.
+//! - **Linux, macOS:** Propel runs natively, without a VM to size or to keep awake: no flag shows
+//!   the home, the runtime and that; `--idle-timeout` is an error. A runtime before 0.4 has a VM on
+//!   macOS, which this `propel` can't change any more: either way it says how to get one that hasn't.
 //!
 //! An engine refusal because servers are running becomes "Stop running Propel servers first"; "not set
 //! up" points to `propel update engine` when modules are installed, else to `propel install dev`.
@@ -19,7 +19,6 @@ use crate::dispatch::resolve_engine;
 use crate::engine;
 use crate::engine::Engine;
 use crate::error::{Error, Result, code};
-use crate::old_vm;
 use crate::state::Installed;
 use serde_json::json;
 
@@ -46,7 +45,7 @@ fn translate(e: Error, st: Option<&Installed>) -> Error {
     let stop = engine::translate("propel-engine kill");
     if e.code == code::IN_USE || e.message.contains(&stop) {
         return Error::new(
-            &e.code,
+            code::IN_USE,
             "Stop running Propel servers first: a new idle timeout ends them.",
         )
         .with_details(*e.details);
@@ -57,26 +56,51 @@ fn translate(e: Error, st: Option<&Installed>) -> Error {
     e
 }
 
-pub fn run(r: &mut Run, a: &ConfigArgs, state: &Result<Installed>) -> Result<u8> {
+/// Linux and macOS: what Propel uses here. Nothing of it is this command's to change.
+fn show(r: &mut Run, a: &ConfigArgs, st: &Installed) -> Result<u8> {
     let ctx = r.ctx;
-    let platform = ctx.platform.os.name();
-    if ctx.platform.os != Os::Windows {
-        let active = state.as_ref().ok().and_then(|s| s.engine.as_ref());
-        let in_vm = active.is_some_and(|e| old_vm::runs(ctx.platform.os, &e.active));
-        let says = if in_vm { IN_VM } else { NATIVE };
-        if a.idle_timeout.is_some() {
-            return Err(Error::invalid("--idle-timeout applies on Windows only").with_hint(says));
-        }
-        if r.global.json {
-            r.json(&json!({ "schema": "propel.config/v1", "platform": platform, "native": !in_vm }));
-        } else {
-            r.ui.header(&ctx.version);
-            r.ui.info("Resources", says);
-            r.ui.end_view();
-        }
+    let bin = resolve_engine(ctx, Some(st));
+    let engine = bin.map(|b| Engine::new(ctx, &b.path));
+    // One that can't say shows its error as its version.
+    let in_vm = ctx.platform.os == Os::Macos && engine.as_ref().is_some_and(|e| e.in_vm().unwrap_or(false));
+    let says = if in_vm { IN_VM } else { NATIVE };
+    if a.idle_timeout.is_some() {
+        return Err(Error::invalid("--idle-timeout applies on Windows only").with_hint(says));
+    }
+    let version = engine.map(|e| e.version()).transpose();
+    let home = ctx.root.path().display().to_string();
+    if r.global.json {
+        r.json(&json!({
+            "schema": "propel.config/v1",
+            "platform": ctx.platform.os.name(),
+            "home": home,
+            "host": r.global.host,
+            "native": !in_vm,
+            "runtime_version": version.ok().flatten().map(|v| v.version),
+        }));
         return Ok(0);
     }
+    r.ui.header(&ctx.version);
+    r.ui.info("Home", &home);
+    match version {
+        Ok(Some(v)) => r.ui.info("Runtime", &v.version),
+        Ok(None) => r.ui.info("Runtime", "not installed"),
+        Err(e) => r.ui.row(&r.ui.style.warning(&format!("Runtime: {}", e.message))),
+    }
+    if let Some(h) = &r.global.host {
+        r.ui.info("Host", h);
+    }
+    r.ui.info("Resources", says);
+    r.ui.end_view();
+    Ok(0)
+}
+
+pub fn run(r: &mut Run, a: &ConfigArgs, state: &Result<Installed>) -> Result<u8> {
+    let ctx = r.ctx;
     let st = state.as_ref().map_err(Clone::clone)?;
+    if ctx.platform.os != Os::Windows {
+        return show(r, a, st);
+    }
     let bin = resolve_engine(ctx, Some(st)).ok_or_else(|| {
         Error::not_found("The Propel runtime isn't installed").with_hint(set_up_hint(Some(st)))
     })?;
@@ -94,7 +118,8 @@ pub fn run(r: &mut Run, a: &ConfigArgs, state: &Result<Installed>) -> Result<u8>
     if r.global.json {
         r.json(&json!({
             "schema": "propel.config/v1",
-            "platform": platform,
+            "platform": ctx.platform.os.name(),
+            "home": ctx.root.path().display().to_string(),
             "idle_timeout": a.idle_timeout,
             "runtime": v,
         }));
@@ -134,32 +159,64 @@ mod tests {
     #[test]
     fn linux_and_macos_are_native() {
         for (os, name) in [(Os::Linux, "linux"), (Os::Macos, "macos")] {
-            let t = TestEnv::new().with_os(os);
+            let mut t = TestEnv::new().with_os(os);
+            let home = t.root().path().display().to_string();
             let o = t.run(&["config"]);
             assert_eq!(o.code, 0, "{o:?}");
-            assert!(o.out.contains("runs natively here"), "{}", o.out);
+            for says in [
+                &format!("Home  {home}\n"),
+                "Runtime  not installed",
+                "runs natively here",
+            ] {
+                assert!(o.out.contains(says), "{says}: {}", o.out);
+            }
+            let o = t.run(&["config", "--idle-timeout", "off"]);
+            assert_eq!(o.code, 14);
+            assert!(o.err.contains("applies on Windows only"), "{}", o.err);
+            assert!(t.runner.calls().is_empty(), "there is no runtime to ask");
+
+            t.save_state(&crate::testkit::installed(Some("0.4.0"), &[]));
+            t.engine_ok();
+            t.engine_vm(false);
+            t.env.set("PROPEL_HOST", "http://h:1");
+            let o = t.run(&["config"]);
+            for says in ["Runtime  0.4.0\n", "Host  http://h:1\n"] {
+                assert!(o.out.contains(says), "{says}: {}", o.out);
+            }
             let v = t.run(&["config", "--json"]).json();
             assert_eq!((&v["native"], &v["platform"]), (&true.into(), &name.into()));
-            let o = t.run(&["config", "--idle-timeout", "off"]);
-            assert_eq!(o.code, 2);
-            assert!(o.err.contains("applies on Windows only"), "{}", o.err);
-            assert!(t.runner.calls().is_empty(), "no runtime is asked");
+            assert_eq!(
+                (&v["home"], &v["runtime_version"]),
+                (&home.into(), &"0.4.0".into())
+            );
+
+            t.runner.on_engine("version", |_| Output::failed(1, "crash"));
+            let o = t.run(&["config"]);
+            assert_eq!(o.code, 0, "{o:?}");
+            assert!(
+                o.out.contains("⚠  Runtime: the Propel runtime failed"),
+                "{}",
+                o.out
+            );
         }
     }
 
-    /// Its servers are in a VM that this `propel` has no flags for any more.
+    /// Its servers are in a VM that this `propel` has no flags for any more. Only the runtime knows: a
+    /// build of an unreleased one has the version of the last release.
     #[test]
     fn a_runtime_that_still_has_a_vm_on_macos_isnt_called_native() {
-        for (version, native) in [("0.3.1", false), ("0.4.0", true)] {
+        for native in [false, true] {
             let t = TestEnv::new().with_os(Os::Macos);
-            t.save_state(&crate::testkit::installed(Some(version), &[]));
+            t.save_state(&crate::testkit::installed(Some("0.3.1"), &[]));
+            t.engine_ok();
+            t.engine_vm(!native);
             let o = t.run(&["config"]);
             assert_eq!(o.code, 0, "{o:?}");
             assert_eq!(o.out.contains("runs natively here"), native, "{}", o.out);
             assert_eq!(o.out.contains("Run 'propel update engine'"), !native, "{}", o.out);
             assert_eq!(t.run(&["config", "--json"]).json()["native"], native);
             let o = t.run(&["config", "--idle-timeout", "off"]);
-            assert_eq!(o.code, 2);
+            assert_eq!(o.code, 14);
             assert_eq!(o.err.contains("Run 'propel update engine'"), !native, "{}", o.err);
         }
     }
@@ -203,13 +260,14 @@ mod tests {
     #[test]
     fn busy_and_missing_runtimes_are_translated() {
         let t = windows_with_engine();
+        // However the runtime calls it.
         for busy in [
             r#"{"error":{"code":"invalid_argument","message":"propel runs ins_1; a new idle timeout restarts its daemon and ends them: let them finish or `propel-engine kill --all`, then this again"}}"#,
             r#"{"error":{"code":"in_use","message":"busy"}}"#,
         ] {
             t.runner.on_engine("vm", move |_| Output::failed(2, busy));
             let o = t.run(&["config", "--idle-timeout", "1h"]);
-            assert_eq!(o.code, 2);
+            assert_eq!(o.code, 13);
             assert!(o.err.contains("Stop running Propel servers first"), "{}", o.err);
             assert!(!o.err.contains("propel-engine"), "{}", o.err);
         }
@@ -222,7 +280,7 @@ mod tests {
         };
         t.runner.on_engine("vm", absent);
         let o = t.run(&["config"]);
-        assert_eq!(o.code, 5);
+        assert_eq!(o.code, 14);
         assert!(
             o.err.contains("isn't set up yet") && o.err.contains("propel install dev"),
             "{}",
@@ -241,7 +299,7 @@ mod tests {
         assert_eq!(t.run(&["config"]).code, 1);
 
         let o = TestEnv::new().with_os(Os::Windows).run(&["config"]);
-        assert_eq!(o.code, 5);
+        assert_eq!(o.code, 14);
         assert!(o.err.contains("isn't installed"));
     }
 }

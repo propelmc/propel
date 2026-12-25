@@ -168,6 +168,8 @@ pub struct EngineStep {
     pub created: Option<PathBuf>,
     /// `PROPEL_ENGINE`, which replaces the managed engine.
     pub overridden: Option<PathBuf>,
+    /// The newest release, when it was looked up.
+    pub latest: Option<String>,
     pub setup: Option<Value>,
 }
 
@@ -257,6 +259,7 @@ pub fn ensure_engine(
     let mut step = EngineStep {
         before: before.clone(),
         after: before.clone(),
+        latest: fetched.as_ref().map(|m| m.version.clone()),
         ..EngineStep::default()
     };
     match plan {
@@ -343,7 +346,7 @@ fn root_for_setup(r: &mut Run, yes: bool) -> Result<bool> {
             return Err(Error::invalid(format!("{why}, and can't ask here"))
                 .with_hint("Run it again with --yes to set it up with sudo"));
         }
-        r.ui.status(&format!("{why}."));
+        r.ui.hint(&format!("{why}."));
         if ctx.prompt.confirm("Continue with sudo?", true) != Some(true) {
             return Err(Error::cancelled("The Propel runtime is not set up")
                 .with_hint("Run the same command again when you're ready"));
@@ -448,7 +451,7 @@ pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool, force: boo
         }
     };
     // What one that ran in its VM has downloaded is in there.
-    let in_vm = |v: &str| old_vm::runs(r.ctx.platform.os, v);
+    let in_vm = |v: &str| old_vm::runs(r.ctx, v);
     let first =
         !(step.before.as_ref()).is_some_and(|b| was_set_up(b) && (in_vm(&after.active) || !in_vm(&b.active)));
     let report = match run_setup(r, &exe, sudo, first) {
@@ -671,7 +674,7 @@ pub fn run(r: &mut Run, a: &InstallArgs) -> Result<u8> {
     } else {
         r.ui.end_block();
         for rep in &reports {
-            r.ui.info("Next", &format!("propel {} --help", rep.name));
+            r.ui.hint(&format!("Next: 'propel {} --help'", rep.name));
         }
         r.ui.end_view();
     }

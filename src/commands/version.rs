@@ -62,6 +62,10 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
         return Ok(0);
     }
     r.ui.header(&ctx.version);
+    if !r.ui.human() {
+        // The header has it otherwise.
+        r.ui.info("propel", &ctx.version);
+    }
     if engine.is_object() {
         let mut s = format!(
             "{} {}",
@@ -83,7 +87,7 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
             r.ui.info("Service", &note);
         }
     } else if let Some(e) = &engine_error {
-        r.ui.warning(&format!("Runtime: {e}"));
+        r.ui.row(&r.ui.style.warning(&format!("Runtime: {e}")));
     } else {
         r.ui.info("Runtime", &r.ui.style.dim("not installed"));
     }
@@ -142,6 +146,11 @@ mod tests {
             o.out
         );
         assert!(o.out.contains("  ➜  dev  0.1.0\n"));
+        // What was asked for is said with -q too.
+        let o = t.run(&["version", "-q"]);
+        for row in ["propel  0.1.0\n", "Runtime  0.2.0", "dev  0.1.0\n"] {
+            assert!(o.out.contains(row), "{}", o.out);
+        }
         let v = t.run(&["version", "--json"]).json();
         assert_eq!(v["engine"]["version"], "0.2.0");
         assert_eq!(v["engine"]["source"], "managed");

@@ -109,7 +109,7 @@ fn warnings_and_failures() {
     assert!(o.out.contains("✗  1 check failed"), "{}", o.out);
     assert!(o.out.contains("Propel runtime isn't running"), "{}", o.out);
     assert!(o.out.contains("propel update engine"));
-    assert!(!o.out.contains("propel-engine"));
+    assert!(!format!("{o:?}").contains("propel-engine"));
     t.runner.on_engine("doctor", |_| Output::failed(1, "garbage"));
     let o = t.run(&["doctor"]);
     assert!(o.out.contains("2 checks failed"), "{}", o.out);
@@ -145,7 +145,7 @@ fn version_mismatch_is_a_warning() {
     let r = rows(&t, &[]);
     let c = find(&r, "runtime", "connect");
     assert_eq!(c["status"], "warn");
-    assert_eq!(c["fix"], "propel update");
+    assert_eq!(c["fix"], "Run 'propel update'");
 }
 
 #[test]
@@ -252,12 +252,8 @@ fn overrides_are_listed() {
     assert_eq!(find(&r, "module:dev", "doctor")["summary"], "ready");
     let o = t.run(&["doctor"]);
     assert!(o.out.contains("PROPEL_MODULE_DEV"), "{}", o.out);
-    // The header comes first, as in every propel-dev view; then the checks' progress.
-    assert!(
-        o.out.starts_with("\n  ✈  Propel v0.1.0\n\n  Checking…\n"),
-        "{}",
-        o.out
-    );
+    assert!(o.out.starts_with("\n  ✈  Propel v0.1.0\n"), "{}", o.out);
+    assert_eq!(o.err, "\n  Checking…\n");
 }
 
 #[test]

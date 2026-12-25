@@ -1,6 +1,7 @@
 # The front door, in brief
 
-Module docs (`//!` at the top of each `src/` file) are the reference; this is the map.
+Module docs (`//!` at the top of each `src/` file) are the reference; this is the map. The rules that
+`propel` shares with its modules are in [module-contract.md](module-contract.md).
 
 ## Layout
 
@@ -22,10 +23,10 @@ is too.
 ## Dispatch
 
 `propel <name> args…` (dispatch.rs): a built-in (`install`, `update`, `uninstall`, `config`,
-`doctor`, `version`, `help`) runs in-process; `run` is `propel box run`, everything after it
-passed to the `box` module untouched (`propel run --help` is Box's help; without Box, `propel
-run` says to `propel install box`); `engine` is refused; anything else is a module,
-found as `PROPEL_MODULE_<NAME>`, then the installed one, then `propel-<name>` on `PATH`, and run
+`doctor`, `version`, `help`) runs in-process (`propel help box start` is `propel box start --help`);
+`run` is `propel box run`, everything after it passed to the `box` module untouched (`propel run
+--help` is Box's help; without Box, `propel run` says to `propel install box`); `engine` is
+refused; anything else is a module, found as `PROPEL_MODULE_<NAME>`, then the installed one, then `propel-<name>` on `PATH`, and run
 with `exec` (Unix) or as a child that gets Ctrl-C itself (Windows). It receives `PROPEL_BIN`,
 `PROPEL_ENGINE`, `PROPEL_HOME`, `PROPEL_HOST` (`--host`, else the environment's own) and, only from
 the flags given before its name, `PROPEL_JSON`, `PROPEL_QUIET`, `PROPEL_VERBOSE`. The engine is `PROPEL_ENGINE`, else the managed
@@ -75,5 +76,6 @@ the registry, which every new process gets.
 
 ## Look
 
-`propel` prints as propel-dev does (ui.rs): `✈` header first, then the view; a declined question
-is `⚠ Cancelled` with exit 130 (`cancelled` under `--json`), never an `✗` error.
+`propel` prints as propel-dev does (ui.rs): `✈` header first, then the view. The answer is on
+stdout; progress, hints and warnings are on stderr. A declined question is `⚠ Cancelled` with exit
+130 (`cancelled` under `--json`), never an `✗` error.

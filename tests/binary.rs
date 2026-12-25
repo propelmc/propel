@@ -28,9 +28,9 @@ fn overview_help_and_version() {
     assert_eq!(code, 0);
     assert!(out.starts_with("propel "), "{out}");
     let (code, _, err) = run(&mut propel(&t), &["install"]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 14, "{err}");
     let (code, _, err) = run(&mut propel(&t), &["--json", "devv"]);
-    assert_eq!(code, 2);
+    assert_eq!(code, 14);
     let v: serde_json::Value = serde_json::from_str(err.trim()).unwrap();
     assert_eq!(v["error"]["code"], "invalid_argument");
 }
@@ -39,7 +39,7 @@ fn overview_help_and_version() {
 fn bad_hooks_are_reported() {
     let t = TestEnv::new();
     let (code, _, err) = run(propel(&t).env("PROPEL_FAKE_OS", "plan9"), &["version", "--json"]);
-    assert_eq!(code, 2);
+    assert_eq!(code, 14);
     assert!(err.contains("PROPEL_FAKE_OS=plan9"), "{err}");
 }
 
@@ -73,7 +73,7 @@ fn engine_is_never_dispatched() {
         &["help", "engine"],
     ] {
         let (code, out, err) = run(propel(&t).env("PROPEL_MODULE_ENGINE", &marker), args);
-        assert_eq!(code, 2, "{args:?}: {out}{err}");
+        assert_eq!(code, 14, "{args:?}: {out}{err}");
         assert!(
             err.contains("unrecognized subcommand 'engine'"),
             "{args:?}: {err}"
@@ -136,7 +136,7 @@ fn modules_get_the_handoff_and_their_exit_code() {
     std::fs::set_permissions(t.path_dir().join("propel-host"), p).unwrap();
     // Not runnable, so not found: Propel Host has no release to install yet.
     let (code, _, err) = run(&mut propel(&t), &["host"]);
-    assert_eq!(code, 5, "{err}");
+    assert_eq!(code, 14, "{err}");
     assert!(err.contains("Propel Host isn't available yet"), "{err}");
 }
 
@@ -156,8 +156,8 @@ fn installs_and_runs_a_module() {
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("Propel Dev 0.1.0 installed"), "{out}");
     assert!(
-        out.contains("  Downloading assets\n"),
-        "the engine's progress is shown: {out}"
+        err.contains("  Downloading assets\n"),
+        "the engine's progress is shown: {err}"
     );
 
     let mut c = propel(&t);
@@ -193,11 +193,11 @@ fn installs_and_runs_a_module() {
 fn run_is_box_run() {
     let t = TestEnv::new();
     let (code, _, err) = run(&mut propel(&t), &["run", "--eula"]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 14, "{err}");
     assert!(err.contains("`propel run` requires the `box` module"), "{err}");
     assert!(err.contains("Run 'propel install box' to install it"), "{err}");
     let (code, _, err) = run(&mut propel(&t), &["box", "ls"]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 14, "{err}");
     assert!(err.contains("`propel box` is not installed"), "{err}");
     assert!(err.contains("Run 'propel install box' to install it"), "{err}");
 
@@ -310,7 +310,7 @@ fn downloads_fail_cleanly() {
         propel(&t).env("PROPEL_FAKE_RELEASES", &url),
         &["install", "dev", "--yes", "--json"],
     );
-    assert_eq!(code, 10, "{err}");
+    assert_eq!(code, 11, "{err}");
     // `--json` progress lines come first; the error body is the last line.
     assert!(err.starts_with("  Looking up Propel Dev…\n"), "{err}");
     let last = err.trim().lines().last().unwrap();
@@ -328,7 +328,7 @@ fn downloads_fail_cleanly() {
     // The same from a release server that answers 404.
     let t = TestEnv::new();
     let (code, _, err) = run(&mut propel(&t), &["install", "dev", "--yes", "--json"]);
-    assert_eq!(code, 10, "{err}");
+    assert_eq!(code, 11, "{err}");
     assert!(err.contains("HTTP 404"), "{err}");
 }
 

@@ -88,6 +88,9 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # Unit tests, the built binary end to end, and the installers (install.ps1 on Windows).
       - run: cargo test
+      # docs/module-contract.md. The script wants a POSIX system.
+      - if: runner.os != 'Windows'
+        run: scripts/check-module.sh target/debug/propel
 
   # The release build of the Linux targets: static, and runs anywhere.
   musl:

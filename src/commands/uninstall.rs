@@ -55,11 +55,11 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
     let ctx = r.ctx;
     let Some(active) = txn.state.engine.as_ref().map(|e| e.active.clone()) else {
         match resolve_engine(ctx, None) {
-            Some(b) => r.ui.status(&format!(
+            Some(b) => r.ui.hint(&format!(
                 "The Propel runtime at {} wasn't installed by propel; it stays",
                 b.path.display()
             )),
-            None => r.ui.status("No Propel runtime to remove"),
+            None => r.ui.hint("No Propel runtime to remove"),
         }
         return Ok(None);
     };
@@ -186,7 +186,7 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
     }
     kept.append(&mut path.kept);
     if windows {
-        r.ui.status(&format!("{} may still be on your PATH", bin.display()));
+        r.ui.hint(&format!("{} may still be on your PATH", bin.display()));
     }
     path
 }
@@ -275,7 +275,7 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         r.ui.success(&format!("Removed {}", manifest::title(n)), None);
     }
     if last && !remove_runtime_too && txn.state.engine.is_some() {
-        r.ui.status("The Propel runtime stays; remove it with 'propel uninstall --all'");
+        r.ui.hint("The Propel runtime stays; remove it with 'propel uninstall --all'");
     }
     let path = if a.all {
         let path = remove_propel(r, &mut kept);

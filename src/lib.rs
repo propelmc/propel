@@ -4,8 +4,9 @@
 //! [`run`] is the whole program, with its context ([`ctx::Ctx`]) and its stdout and stderr
 //! ([`ui::Sink`]) injected, so every command is tested in-process (testkit.rs). It never calls
 //! `process::exit` (but for a Windows module's exit code, dispatch.rs): the exit code it returns
-//! comes from the error's code ([`error::exit_code`]). A declined question (`cancelled`) ends the
-//! view with propel-dev's `⚠ Cancelled` line instead of an error.
+//! comes from the error's code ([`error::exit_code`]). `propel help WORDS…` is `propel WORDS…
+//! --help`, a module's too. A declined question (`cancelled`) ends the view with propel-dev's `⚠ Cancelled`
+//! line instead of an error.
 
 pub mod archive;
 pub mod cli;
@@ -49,22 +50,10 @@ pub fn main_entry() -> u8 {
     }
 }
 
-/// `propel help <module>` is the module's own `--help` (`propel help run`: `propel box run`'s).
-fn rewrite_help(args: Vec<OsString>) -> Vec<OsString> {
-    let passed_on = |n: &str| (n == dispatch::RUN || !dispatch::BUILTINS.contains(&n)) && !n.starts_with('-');
-    match args.get(1..3) {
-        Some([help, name]) if help == "help" && name.to_str().is_some_and(passed_on) => {
-            vec![args[0].clone(), name.clone(), "--help".into()]
-        }
-        _ => args,
-    }
-}
-
 /// Runs `propel` with `args` (the program name first) and returns its exit code.
 pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
     commands::update::remove_old_binaries(ctx);
     let state = state::load(&ctx.root);
-    let args = rewrite_help(args);
     let m = match cli::command(ctx, state.as_ref().ok()).try_get_matches_from(&args) {
         Ok(m) => m,
         Err(e) => return clap_error(ctx, &e, &args, out, err),
@@ -90,13 +79,28 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
     let mut r = commands::Run {
         ctx,
         global: &g,
-        ui: Ui::new(out.clone(), Style { color: ctx.color }, mode, ctx.tty).with_progress(err.clone()),
+        ui: Ui::new(
+            out.clone(),
+            err.clone(),
+            Style { color: ctx.color },
+            Style { color: ctx.color_err },
+            mode,
+            ctx.tty,
+        ),
         out: out.clone(),
     };
     let result = match &cli.cmd {
+        None if g.json => Err(Error::invalid("'propel' without a command has no JSON output")
+            .with_hint("'propel version --json' lists what is installed")),
         None => {
             cli::overview(&mut r.ui, &ctx.version, state.as_ref().ok());
             Ok(0)
+        }
+        // `propel help box start` is `propel box start --help`: a module's help is its own.
+        Some(Cmd::Help { command }) => {
+            let words = command.iter().cloned();
+            let args = args.into_iter().take(1).chain(words).chain(["--help".into()]);
+            return run(ctx, args.collect(), out, err);
         }
         Some(Cmd::External(a)) => Err(dispatch::run(ctx, &g, &state, a)),
         Some(Cmd::Install(a)) => commands::install::run(&mut r, a),
@@ -121,8 +125,8 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
     }
 }
 
-/// clap's verdict: help and version on stdout (exit 0), a usage error on stderr (exit 2, the
-/// error body with `--json`).
+/// clap's verdict: help and version on stdout (exit 0), a usage error on stderr (the error body
+/// with `--json`).
 fn clap_error(ctx: &Ctx, e: &clap::Error, args: &[OsString], out: &Sink, err: &Sink) -> u8 {
     use clap::error::ErrorKind;
     let rendered = |color: bool| {
@@ -134,9 +138,7 @@ fn clap_error(ctx: &Ctx, e: &clap::Error, args: &[OsString], out: &Sink, err: &S
         }
     };
     match e.kind() {
-        ErrorKind::DisplayHelp
-        | ErrorKind::DisplayVersion
-        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
             ui::write(out, &rendered(ctx.color));
             0
         }
@@ -164,50 +166,51 @@ fn clap_error(ctx: &Ctx, e: &clap::Error, args: &[OsString], out: &Sink, err: &S
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::testkit::TestEnv;
 
     #[test]
-    fn usage_errors_exit_2() {
+    fn usage_errors_exit_14() {
         let t = TestEnv::new();
         let o = t.run(&["install"]);
-        assert_eq!(o.code, 2);
+        assert_eq!(o.code, 14);
         assert!(
             o.err.contains("required arguments were not provided"),
             "{}",
             o.err
         );
         let o = t.run(&["install", "--json"]);
-        assert_eq!(o.code, 2);
+        assert_eq!(o.code, 14);
         let v = o.err_json();
         assert_eq!(v["error"]["code"], "invalid_argument");
         assert!(v["error"]["message"].as_str().unwrap().contains("required"));
         let o = t.run(&["config", "--idle-timeout"]);
-        assert_eq!(o.code, 2);
+        assert_eq!(o.code, 14);
+        // Nothing to answer with isn't an empty answer.
+        let o = t.run(&["--json"]);
+        assert_eq!((o.code, o.out.as_str()), (14, ""));
+        assert_eq!(o.err_json()["error"]["code"], "invalid_argument");
     }
 
     #[test]
     fn help_for_a_module_is_its_own() {
-        assert_eq!(
-            rewrite_help(["propel", "help", "dev"].map(OsString::from).to_vec()),
-            ["propel", "dev", "--help"]
-        );
-        assert_eq!(
-            rewrite_help(["propel", "help", "run"].map(OsString::from).to_vec()),
-            ["propel", "run", "--help"]
-        );
-        for keep in [
-            &["propel", "help", "install"][..],
-            &["propel", "help"],
-            &["propel", "help", "-v"],
-        ] {
-            let a: Vec<OsString> = keep.iter().map(OsString::from).collect();
-            assert_eq!(rewrite_help(a.clone()), a);
-        }
         let t = TestEnv::new();
+        t.fake_tool("propel-dev");
+        t.fake_tool("propel-box");
+        for (args, handed) in [
+            (&["help", "dev"][..], &["--help"][..]),
+            (&["help", "box", "start"], &["start", "--help"]),
+            (&["-q", "help", "box", "start"], &["start", "--help"]),
+            (&["help", "run"], &["run", "--help"]),
+        ] {
+            t.run(args);
+            let h = t.handoffs.lock().unwrap().pop().unwrap();
+            assert_eq!(h.args, handed, "{args:?}");
+        }
         let o = t.run(&["help", "install"]);
         assert_eq!(o.code, 0);
         assert!(o.out.contains("MODULE[@VERSION]"), "{}", o.out);
+        assert_eq!(o.out, t.run(&["install", "--help"]).out);
+        assert_eq!(t.run(&["help", "nothing"]).code, 14);
     }
 
     #[test]

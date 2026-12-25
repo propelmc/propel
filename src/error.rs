@@ -2,14 +2,14 @@
 //! "Error codes"), a message for people, an optional hint (the command that fixes it) and
 //! structured `details`.
 //!
-//! `propel`'s one code of its own is `cancelled` (exit 130, as propel-dev's `EXIT_CANCELLED`): a
-//! question answered no. It isn't a failure: `lib.rs::run` prints propel-dev's `⚠ Cancelled`
-//! line instead of an `✗`, and `--json` gets the usual error body.
+//! `propel`'s one code of its own is `cancelled` (exit 130): a question answered no. It isn't a
+//! failure: `lib.rs::run` prints propel-dev's `⚠ Cancelled` line instead of an `✗`, and `--json`
+//! gets the usual error body.
 //!
-//! The process exit code comes from the code alone ([`exit_code`]), never ad hoc. An error the
-//! engine reported is relayed with its own code (see `engine.rs`), so a script sees the same
-//! codes from `propel` as from `propel-engine`. With `--json` the error is printed on stderr as
-//! the engine prints it: `{"error": {"code", "message", "retryable", "details", "hint"}}`.
+//! The process exit code comes from the code alone ([`exit_code`]), never ad hoc, and is the same in
+//! every module (`docs/module-contract.md`). An error the engine reported is relayed with its own
+//! code (see `engine.rs`). With `--json` the error is one line on stderr:
+//! `{"error": {"code", "message", "retryable", "details", "hint"}}`.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -30,37 +30,39 @@ pub mod code {
     pub const CANCELLED: &str = "cancelled";
 }
 
-/// `(code, exit code, retryable)`: the engine's table (`docs/api-v1.md`), so relayed codes keep
-/// their exit codes. An unknown code exits 1.
+/// `(code, exit code, retryable)`: the table every module follows, `docs/module-contract.md`
+/// (a test keeps the two equal). The engine's own exit codes are others; no user sees them.
 const CODES: &[(&str, u8, bool)] = &[
     ("internal", 1, false),
-    ("invalid_argument", 2, false),
-    ("recipe_invalid", 2, false),
-    ("daemon_unreachable", 3, true),
-    ("version_mismatch", 3, false),
-    ("unauthorized", 3, false),
-    ("timeout", 4, false),
-    ("expect_not_matched", 4, false),
-    ("server_busy", 4, true),
-    ("not_found", 5, false),
-    ("in_use", 2, false),
-    ("name_conflict", 2, false),
-    ("snapshot_stale", 6, false),
-    ("unsupported_snapshot", 6, false),
-    ("capacity_exhausted", 7, true),
-    ("env_unsupported", 8, false),
-    ("not_implemented", 8, false),
-    ("boot_failed", 9, false),
-    ("restore_failed", 9, false),
-    ("guest_crashed", 9, false),
-    ("step_failed", 9, false),
-    ("durable_ineligible", 6, false),
-    ("flush_failed", 9, false),
-    ("infra_kvm_entry_failed", 10, true),
-    ("download_failed", 10, true),
-    ("remote_fetch_failed", 10, true),
-    ("remote_store_failed", 10, true),
-    // `propel`'s own (128 + SIGINT, as propel-dev's EXIT_CANCELLED).
+    ("expect_not_matched", 10, false),
+    ("timeout", 10, false),
+    ("boot_failed", 11, false),
+    ("restore_failed", 11, false),
+    ("guest_crashed", 11, false),
+    ("step_failed", 11, false),
+    ("snapshot_stale", 11, false),
+    ("unsupported_snapshot", 11, false),
+    ("flush_failed", 11, false),
+    ("download_failed", 11, true),
+    ("remote_fetch_failed", 11, true),
+    ("remote_store_failed", 11, true),
+    ("server_busy", 11, true),
+    ("build_failed", 12, false),
+    ("plugin_failed", 12, false),
+    ("plugin_load_failed", 12, false),
+    ("daemon_unreachable", 13, true),
+    ("unauthorized", 13, false),
+    ("version_mismatch", 13, false),
+    ("capacity_exhausted", 13, true),
+    ("env_unsupported", 13, false),
+    ("not_implemented", 13, false),
+    ("infra_kvm_entry_failed", 13, true),
+    ("in_use", 13, false),
+    ("invalid_argument", 14, false),
+    ("recipe_invalid", 14, false),
+    ("not_found", 14, false),
+    ("name_conflict", 14, false),
+    ("durable_ineligible", 14, false),
     ("cancelled", 130, false),
 ];
 
@@ -184,15 +186,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exit_codes_follow_the_engine_table() {
-        assert_eq!(exit_code("internal"), 1);
-        assert_eq!(exit_code("invalid_argument"), 2);
-        assert_eq!(exit_code("in_use"), 2);
-        assert_eq!(exit_code("daemon_unreachable"), 3);
-        assert_eq!(exit_code("not_found"), 5);
-        assert_eq!(exit_code("env_unsupported"), 8);
-        assert_eq!(exit_code("download_failed"), 10);
-        assert_eq!(exit_code("cancelled"), 130);
+    fn exit_codes_are_the_contracts() {
+        // The rows `| 13 | meaning | `code`, `code` |` of the one table with exit codes.
+        let doc = include_str!("../docs/module-contract.md");
+        let mut listed = std::collections::BTreeMap::new();
+        for line in doc.lines() {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            let [_, exit, _, codes, _] = cells[..] else {
+                continue;
+            };
+            let Some(Ok(exit)) = exit.split(',').next().map(str::parse::<u8>) else {
+                continue;
+            };
+            for code in codes.split('`').skip(1).step_by(2) {
+                assert_eq!(listed.insert(code, exit), None, "{code} is listed twice");
+            }
+        }
+        let ours = CODES.iter().map(|(c, e, _)| (*c, *e)).collect();
+        assert_eq!(listed, ours);
+        assert_eq!(exit_code("in_use"), 13);
         assert!(!retryable("cancelled"));
         assert_eq!(exit_code("something_new"), 1);
         assert!(retryable("download_failed"));
@@ -203,7 +215,7 @@ mod tests {
     #[test]
     fn json_body_matches_the_engine_shape() {
         let e = Error::download("http://x/y", "boom").with_hint("try again");
-        assert_eq!(e.exit_code(), 10);
+        assert_eq!(e.exit_code(), 11);
         assert_eq!(e.to_string(), "boom");
         let v = e.to_json();
         assert_eq!(v["error"]["code"], "download_failed");

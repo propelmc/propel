@@ -35,19 +35,31 @@ pub struct Global {
     /// Print one JSON object on stdout (an error as JSON on stderr)
     #[arg(long, global = true)]
     pub json: bool,
-    /// Print only warnings and errors
+    /// Print only results and errors
     #[arg(long, short, global = true)]
     pub quiet: bool,
     /// Show more detail (repeat for more)
     #[arg(long, short, action = clap::ArgAction::Count, global = true)]
     pub verbose: u8,
-    /// The Propel server to use [default: $PROPEL_HOST]
+    /// The Propel runtime to use [default: $PROPEL_HOST]
     #[arg(long, global = true, value_name = "URL")]
     pub host: Option<String>,
+    /// Print the version
+    // clap's own has the short form -V, and only before a command.
+    #[arg(long, global = true, action = clap::ArgAction::Version)]
+    pub version: Option<bool>,
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "propel", bin_name = "propel", about = ABOUT, allow_external_subcommands = true)]
+#[command(
+    name = "propel",
+    bin_name = "propel",
+    about = ABOUT,
+    allow_external_subcommands = true,
+    disable_help_subcommand = true,
+    disable_version_flag = true,
+    propagate_version = true
+)]
 pub struct Cli {
     #[command(flatten)]
     pub global: Global,
@@ -69,6 +81,11 @@ pub enum Cmd {
     Doctor,
     #[command(about = PLATFORM[5].1)]
     Version,
+    /// Print the help of a command
+    Help {
+        #[arg(value_name = "COMMAND")]
+        command: Vec<OsString>,
+    },
     #[command(external_subcommand)]
     External(Vec<OsString>),
 }
@@ -173,6 +190,8 @@ pub fn command(ctx: &Ctx, state: Option<&Installed>) -> clap::Command {
     };
     Cli::command()
         .version(ctx.version.clone())
+        // `propel install --version` is `propel`'s too.
+        .mut_subcommands(|c| c.display_name("propel"))
         .styles(clap_styles())
         .color(color)
         .help_template(template(Style { color: ctx.color }, state))
@@ -192,8 +211,8 @@ pub fn overview(ui: &mut Ui, version: &str, state: Option<&Installed>) {
     for (n, about) in PLATFORM {
         ui.info(n, about);
     }
-    ui.blank();
-    ui.status("Run 'propel --help' for the options");
+    ui.end_block();
+    ui.hint("Run 'propel --help' for the options");
     ui.end_view();
 }
 
@@ -204,7 +223,7 @@ mod tests {
 
     #[test]
     fn the_tree_is_valid() {
-        Cli::command().debug_assert();
+        Cli::command().version("0.1.0").debug_assert();
     }
 
     #[test]
@@ -302,9 +321,10 @@ mod tests {
         assert_eq!(
             o.out,
             format!(
-                "\n  ✈  Propel v0.1.0\n\n  {NO_MODULES}\n\n  ➜  install  Install a Propel module\n  ➜  update  Update Propel, its modules and its runtime\n  ➜  uninstall  Remove a Propel module\n  ➜  config  Show or change Propel's settings\n  ➜  doctor  Check that Propel is ready to run\n  ➜  version  Show the versions of Propel and its modules\n\n  Run 'propel --help' for the options\n\n"
+                "\n  ✈  Propel v0.1.0\n\n  {NO_MODULES}\n\n  ➜  install  Install a Propel module\n  ➜  update  Update Propel, its modules and its runtime\n  ➜  uninstall  Remove a Propel module\n  ➜  config  Show or change Propel's settings\n  ➜  doctor  Check that Propel is ready to run\n  ➜  version  Show the versions of Propel and its modules\n\n"
             )
         );
+        assert_eq!(o.err, "\n  Run 'propel --help' for the options\n");
         let mut s = Installed::default();
         s.modules.insert(
             "dev".into(),
@@ -318,7 +338,14 @@ mod tests {
             "{}",
             o.out
         );
-        assert_eq!(t.run(&["--quiet"]).out, "");
+        // What was asked for, and nothing around it.
+        let o = t.run(&["--quiet"]);
+        assert!(
+            o.out.starts_with("  ➜  dev  Live development\n  ➜  install"),
+            "{}",
+            o.out
+        );
+        assert_eq!(o.err, "");
     }
 
     #[test]
@@ -326,5 +353,11 @@ mod tests {
         let t = TestEnv::new();
         let o = t.run(&["--version"]);
         assert_eq!((o.code, o.out.as_str()), (0, "propel 0.1.0\n"));
+        assert_eq!(t.run(&["install", "--version"]).out, o.out);
+        assert_eq!(
+            t.run(&["-V"]).code,
+            14,
+            "short forms are few, and the same everywhere"
+        );
     }
 }

@@ -221,6 +221,7 @@ fn handoff_sets_exactly_seven_variables() {
         quiet: true,
         verbose: 2,
         host: Some("http://h:7171".into()),
+        ..Global::default()
     };
     let c = command(
         &ctx,
@@ -296,7 +297,7 @@ fn engine_is_never_a_module() {
     assert_eq!(e.code, "invalid_argument");
     assert_eq!(e.message, "unrecognized subcommand 'engine'");
     let o = t.run(&["engine", "version", "--json"]);
-    assert_eq!(o.code, 2);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("unrecognized subcommand 'engine'"), "{}", o.err);
     assert!(t.runner.calls().is_empty());
     let o = t.run(&["--json", "engine"]);
@@ -322,7 +323,7 @@ fn names_that_cant_be_modules() {
 fn not_installed_and_typos() {
     let t = TestEnv::new();
     let o = t.run(&["dev", "new"]);
-    assert_eq!(o.code, 2);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("`propel dev` is not installed"), "{}", o.err);
     assert!(o.err.contains("Run 'propel install dev' to install it"));
     let o = t.run(&["instal", "dev"]);
@@ -331,7 +332,7 @@ fn not_installed_and_typos() {
     let o = t.run(&["hots"]);
     assert!(!o.err.contains("propel host"), "{}", o.err);
     let o = t.run(&["host"]);
-    assert_eq!(o.code, 5);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("Propel Host isn't available yet"), "{}", o.err);
     let o = t.run(&["zzzzzz"]);
     assert!(o.err.contains("see `propel --help`"), "{}", o.err);
@@ -513,7 +514,7 @@ fn run_without_box() {
     assert_eq!(e.hint.as_deref(), Some("Run 'propel install box' to install it"));
     assert!(module_overrides(&t.ctx().env).is_empty());
     let o = t.run(&["run", "--help"]);
-    assert_eq!(o.code, 2, "{o:?}");
+    assert_eq!(o.code, 14, "{o:?}");
     assert!(
         o.err.contains("`propel run` requires the `box` module"),
         "{}",
@@ -537,7 +538,7 @@ fn run_without_box() {
 fn box_is_a_first_party_module() {
     let t = TestEnv::new();
     let o = t.run(&["box", "ls"]);
-    assert_eq!(o.code, 2, "{o:?}");
+    assert_eq!(o.code, 14, "{o:?}");
     assert!(o.err.contains("`propel box` is not installed"), "{}", o.err);
     assert!(
         o.err.contains("Run 'propel install box' to install it"),

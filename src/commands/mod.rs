@@ -22,10 +22,8 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// Prints `v` as the command's one JSON object.
+    /// Prints `v` as the command's one JSON object, on one line.
     pub fn json(&self, v: &serde_json::Value) {
-        // A `Value` always serializes (its map keys are strings).
-        let text = serde_json::to_string_pretty(v).unwrap_or_default();
-        crate::ui::write(&self.out, &format!("{text}\n"));
+        crate::ui::write(&self.out, &format!("{v}\n"));
     }
 }
