@@ -8,6 +8,8 @@
 //!
 //! What a module keeps for the user that can't be made again (`Known::saved`: the servers saved with
 //! `propel box snapshot`) stays, also with `--all`. If there is any, the output says where, and `kept` too.
+//! If there is none, `--all` removes the directory for it, and what modules noted of their servers
+//! (`Known::notes`), once no runtime is left where servers may still run.
 //!
 //! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
 //! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
@@ -48,9 +50,10 @@ use crate::error::{Error, Result, code};
 use crate::fsx;
 use crate::manifest;
 use crate::old_vm;
+use crate::paths::is_saved;
 use crate::profiles::{self, Removed};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Removes the runtime `propel` installed: the engine's own uninstall, the state's `engine`,
 /// then `<root>/engine/` (a failure there goes in `kept`).
@@ -114,9 +117,21 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
     Ok(Some(report))
 }
 
+/// Removes `dir`, where a module keeps the user's things, if none is in it. File by file, so that one
+/// which was saved only now stays.
+fn remove_unused(dir: &Path) -> Result<()> {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if !is_saved(&e.file_name()) {
+            fsx::remove_all(&e.path())?;
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
+}
+
 /// `--all`'s last step: what `propel` put in `<root>`, and directories only when empty; the PATH
-/// entries the installer made.
-fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
+/// entries the installer made. `servers_gone`: no runtime is left that may have some.
+fn remove_propel(r: &mut Run, servers_gone: bool, kept: &mut Vec<String>) -> Removed {
     let ctx = r.ctx;
     let root = &ctx.root;
     let bin = root.bin();
@@ -133,6 +148,13 @@ fn remove_propel(r: &mut Run, kept: &mut Vec<String>) -> Removed {
         if let Err(e) = fsx::remove_all(&p) {
             kept.push(e.message);
         }
+    }
+    for m in manifest::MODULES.iter().filter(|_| servers_gone) {
+        let notes = m.notes.map(|d| fsx::remove_all(&root.path().join(d)));
+        let unused = m.saved.filter(|_| root.module_saved(m).is_none());
+        let unused = unused.map(|s| remove_unused(&root.path().join(s.dir)));
+        let failed = notes.into_iter().chain(unused).filter_map(Result::err);
+        kept.extend(failed.map(|e| e.message));
     }
     if resolve_engine(ctx, None).is_none() {
         for p in root.runtime_locks() {
@@ -294,7 +316,9 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         }
     }
     let path = if a.all {
-        let path = remove_propel(r, &mut kept);
+        // Null: its files were missing, so nothing could stop it.
+        let servers_gone = runtime != Some(Value::Null) && resolve_engine(ctx, None).is_none();
+        let path = remove_propel(r, servers_gone, &mut kept);
         drop(txn);
         let _ = std::fs::remove_file(ctx.root.lock_file());
         let _ = std::fs::remove_dir(ctx.root.path());

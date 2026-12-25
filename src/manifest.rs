@@ -52,6 +52,9 @@ pub struct Known {
     pub cache: Option<&'static str>,
     /// What it keeps for the user in `<root>` that can't be made again, if it does: it is never removed.
     pub saved: Option<Kept>,
+    /// The directory in `<root>` with what it notes of its servers, if it has one. Without a runtime there
+    /// are none, so `uninstall --all` removes it then.
+    pub notes: Option<&'static str>,
 }
 
 /// Things of the user's in a directory of `<root>`, which a module put there.
@@ -72,6 +75,7 @@ pub const MODULES: &[Known] = &[
         released: true,
         cache: Some("dev-cache"),
         saved: None,
+        notes: None,
     },
     Known {
         name: "box",
@@ -83,6 +87,7 @@ pub const MODULES: &[Known] = &[
             dir: "box-saved",
             what: "servers saved with 'propel box snapshot'",
         }),
+        notes: Some("box-recipes"),
     },
     Known {
         name: "host",
@@ -91,6 +96,7 @@ pub const MODULES: &[Known] = &[
         released: false,
         cache: None,
         saved: None,
+        notes: None,
     },
 ];
 
