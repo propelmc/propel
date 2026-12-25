@@ -5,13 +5,17 @@
 //! Propel's modules, also of one that isn't installed any more, and leaves other programs' alone. It never
 //! wakes a runtime: where none is awake, nothing runs.
 //!
+//! While the question is open, a reload or a reset may put another server in the place of one. The answer was
+//! meant for that one too, so it ends in its stead, once.
+//!
 //! `--json` prints `{"schema": "propel.stop/v1", "stopped": [{"id", "name", "owner"}], "left": [...]}`, `left`
-//! being the servers of other programs that `--all` met.
+//! being the servers of other programs that `--all` met. If one can't be stopped, the error's `details` have
+//! `stopped` too.
 
 use super::Run;
 use crate::cli::StopArgs;
-use crate::error::{Error, Result};
-use crate::servers::{self, BOX, DEV, Server};
+use crate::error::{Error, Result, code};
+use crate::servers::{self, BOX, DEV, Runtime, Server};
 use crate::state::Installed;
 use serde_json::{Value, json};
 
@@ -39,30 +43,31 @@ pub fn run(r: &mut Run, a: &StopArgs, state: &Result<Installed>) -> Result<u8> {
     let mut stopped = Vec::new();
     for s in &go {
         let Some(rt) = &rt else { break };
-        match rt.end(&s.id) {
-            Ok(()) => {
+        match end(rt, s) {
+            Ok(Some(s)) => {
                 r.ui.success(&format!("Stopped {}", s.name()), None);
                 stopped.push(s);
             }
+            Ok(None) => r.ui.status(&format!("{} had already ended", s.name())),
             // The others still go.
             Err(e) => {
                 failed.get_or_insert(e);
             }
         }
     }
+    let list = |v: &[Server]| v.iter().map(view).collect::<Vec<_>>();
     if let Some(e) = failed {
-        return Err(e);
+        return Err(e.with_field("stopped", json!(list(&stopped))));
     }
     if r.global.json {
-        let list = |v: &[&Server]| v.iter().map(|s| view(s)).collect::<Vec<_>>();
         r.json(&json!({
             "schema": "propel.stop/v1",
             "stopped": list(&stopped),
-            "left": list(&left.iter().collect::<Vec<_>>()),
+            "left": list(&left),
         }));
         return Ok(0);
     }
-    if stopped.is_empty() {
+    if go.is_empty() {
         r.ui.status(if left.is_empty() {
             "No servers are running"
         } else {
@@ -80,6 +85,30 @@ pub fn run(r: &mut Run, a: &StopArgs, state: &Result<Installed>) -> Result<u8> {
     Ok(0)
 }
 
+/// Ends `s`, or what has taken its place; `None` if neither is there any more.
+fn end(rt: &Runtime, s: &Server) -> Result<Option<Server>> {
+    let one = |s: &Server| {
+        rt.end(&s.id).map_err(|e| {
+            if e.code != code::FLUSH_FAILED {
+                return e;
+            }
+            // In brackets the runtime advises an option that `propel` doesn't have. Why comes after them.
+            let why = e.message.split_once("): ").map_or(&*e.message, |(_, why)| why);
+            Error::new(
+                &e.code,
+                format!("{}'s world can't be saved, so it still runs: {why}", s.name()),
+            )
+        })
+    };
+    if one(s)? {
+        return Ok(Some(s.clone()));
+    }
+    let Some(next) = rt.servers()?.into_iter().find(|n| n.replaces(s)) else {
+        return Ok(None);
+    };
+    Ok(one(&next)?.then_some(next))
+}
+
 fn view(s: &Server) -> Value {
     json!({ "id": s.id, "name": s.name(), "owner": s.owner() })
 }
@@ -93,12 +122,16 @@ fn question(go: &[Server]) -> Option<String> {
         Some(o) => format!("'{o}' started it"),
         None => "Another program started it".to_owned(),
     };
-    Some(if go.len() == 1 {
-        format!("Stop {}? {who}", first.name())
+    let mut q = if go.len() == 1 {
+        format!("Stop {}? {who}.", first.name())
     } else {
         let names: Vec<&str> = go.iter().map(Server::name).collect();
         format!("Stop {} servers ({})?", go.len(), names.join(", "))
-    })
+    };
+    if let Some(l) = servers::loss(go) {
+        q = format!("{q} {l}");
+    }
+    Some(q)
 }
 
 #[cfg(test)]

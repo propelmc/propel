@@ -60,8 +60,9 @@ back and, when the previous one had been set up, its setup runs again (commands/
 it through its machine CLI (`connect --no-start`, `ls`, `kill`, `snapshots`; servers.rs), so `propel` needs no
 HTTP client. Looking and stopping never wake a runtime, and one that doesn't answer is an error after ten
 seconds; `prune` does wake it. Whose a server is it says itself (`owner`), else its name or its snapshot's
-does. `propel` ends and removes only what belongs to its modules; another program's server ends only by its
-name and after a question. `runtime logs` and `runtime stop` go by where the runtime runs (systemd, WSL, a
+does. `propel` ends only what belongs to its modules; another program's server ends only by its name and after a
+question. It removes only snapshots that a module can make again (`Snapshot::owner`): of one that was taken of a
+running server, holds a volume's memory or is of a kind it doesn't know, it says that it stays. `runtime logs` and `runtime stop` go by where the runtime runs (systemd, WSL, a
 socket) and work when it hangs.
 
 ## Removal

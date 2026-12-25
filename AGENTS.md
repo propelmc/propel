@@ -75,7 +75,8 @@ Each is a rule whose violation is a bug; the named module's docs and tests hold 
 - **Modules get exactly the handoff environment** (`dispatch.rs::HANDOFF_VARS`): set from this run
   or removed, never inherited.
 - **Looking never wakes the runtime** (`servers.rs::find`), and `stop --all` and `prune` touch only what
-  Propel's modules made: another program's servers and snapshots stay.
+  Propel's modules made: another program's servers and snapshots stay. `prune` also needs to know that a
+  snapshot can be made again; a kind it doesn't know stays.
 - **Every error is an `Error` with a stable code** (`error.rs`); the exit code comes from the code,
   by the table in `docs/module-contract.md`, which a new code enters first.
 - **Stdout is the answer** (`ui.rs`): progress, hints, warnings and errors go to stderr; with

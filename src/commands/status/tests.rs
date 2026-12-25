@@ -14,7 +14,7 @@ fn every_server_is_shown_with_whose_it_is() {
     let o = busy().run(&["status"]);
     assert_eq!(o.code, 0, "{o:?}");
     let top = "\n  ✈  Propel v0.1.0\n\n  ➜  Runtime  0.4.0, awake, 4.5 GiB promised to servers\n  \
-               ➜  Snapshots  1 of other programs (700 MiB), 1 of box (700 MiB), 1 of dev (700 MiB)\n\n";
+               ➜  Snapshots  1 of box (700 MiB), 1 of dev (700 MiB), 1 other (700 MiB)\n\n";
     assert!(o.out.starts_with(top), "{}", o.out);
     let table: Vec<Vec<&str>> = (o.out.lines().skip(6))
         .map(|l| l.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect())
@@ -202,4 +202,60 @@ fn ages() {
     ] {
         assert_eq!(age(s), text);
     }
+}
+
+/// A runtime with layered builds keeps some for itself, and only shows them when asked.
+#[test]
+fn the_runtimes_own_snapshots_count_too() {
+    let t = TestEnv::new();
+    let (servers, snapshots) = three_servers();
+    t.awake(servers, snapshots.clone());
+    let connect = |features: &'static str| {
+        t.runner.on_engine("connect", move |_| {
+            Output::ok(format!(
+                r#"{{"api":1,"running":true,"endpoint":"unix:/r/propel.sock","engine":{{"version":"0.4.0","build_id":"b"}},"features":[{features}]}}"#
+            ))
+        });
+    };
+    let asked = |t: &TestEnv| {
+        t.runner
+            .engine_calls()
+            .iter()
+            .filter(|c| c.contains("--bases"))
+            .count()
+    };
+    connect(r#""blobs""#);
+    assert!(!t.run(&["status"]).out.contains("of the runtime"));
+    assert_eq!(asked(&t), 0);
+
+    connect(r#""blobs","snapshots.layers""#);
+    // What asks it here is older than it and doesn't know the option.
+    t.runner.on(
+        |c| crate::testkit::engine_args(c).contains(&"--bases".into()),
+        |_| {
+            Output::failed(
+                2,
+                r#"{"error":{"code":"invalid_argument","message":"unexpected argument"}}"#,
+            )
+        },
+    );
+    let o = t.run(&["status"]);
+    assert_eq!((o.code, asked(&t)), (0, 1), "{o:?}");
+    assert!(o.out.contains("1 of box"), "{}", o.out);
+
+    let mut all = snapshots;
+    let base = serde_json::json!({ "id": "snp_b", "lifecycle": "ephemeral", "bytes": 300_u64 << 20,
+        "base": { "without": [], "with": [] } });
+    all.as_array_mut().unwrap().push(base);
+    t.runner.on(
+        |c| crate::testkit::engine_args(c).contains(&"--bases".into()),
+        move |_| Output::ok(all.to_string()),
+    );
+    let o = t.run(&["status"]);
+    assert!(
+        o.out
+            .contains("1 of dev (700 MiB), 1 of the runtime (300 MiB), 1 other (700 MiB)"),
+        "{}",
+        o.out
+    );
 }

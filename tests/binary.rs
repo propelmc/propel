@@ -399,29 +399,68 @@ fn windows_runs_cmd_modules() {
     assert_eq!(out.trim(), "host a");
 }
 
+/// `propel runtime logs ARGS` with `tail` as this script, once it has printed "a line".
+#[cfg(unix)]
+fn showing_logs(t: &TestEnv, tail: &str, args: &[&str]) -> (std::process::Child, impl std::io::BufRead) {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    path_script(t, "tail", tail);
+    std::fs::write(t.dir.path().join("propel-serve.log"), "").unwrap();
+    let mut c = propel(t);
+    c.arg("--host")
+        .arg(format!("unix:{}/propel.sock", t.dir.path().display()))
+        .args(["runtime", "logs"])
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0);
+    let mut child = c.spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line, "a line\n");
+    (child, out)
+}
+
 /// Ctrl-C is how following a log ends, not a failure.
 #[cfg(unix)]
 #[test]
 fn a_followed_log_ends_well_with_ctrl_c() {
-    use std::io::BufRead;
-    use std::os::unix::process::CommandExt;
     let t = TestEnv::new();
-    path_script(&t, "tail", "echo a line\nexec sleep 60");
-    std::fs::write(t.dir.path().join("propel-serve.log"), "").unwrap();
-    let mut c = propel(&t);
-    c.arg("--host")
-        .arg(format!("unix:{}/propel.sock", t.dir.path().display()))
-        .args(["runtime", "logs", "-f"])
-        .stdout(std::process::Stdio::piped())
-        .process_group(0);
-    let mut child = c.spawn().unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert_eq!(line, "a line\n");
+    let (mut child, _out) = showing_logs(&t, "echo a line\nexec sleep 60", &["-f"]);
     let group = libc::pid_t::try_from(child.id()).unwrap();
     // SAFETY: the group is the child's own, which hasn't been waited for.
     unsafe { libc::kill(-group, libc::SIGINT) };
     assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+/// SIGTERM reaches only `propel`, as when an agent ends its command. What shows the log goes with it.
+#[cfg(unix)]
+#[test]
+fn a_followed_log_leaves_nothing_behind() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    let t = TestEnv::new();
+    let (mut child, mut out) = showing_logs(&t, "echo a line\nexec sleep 60", &["-f"]);
+    let started = std::time::Instant::now();
+    // SAFETY: the child hasn't been waited for.
+    unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), libc::SIGTERM) };
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+    // The end of its output, which `sleep` would hold open.
+    out.read_to_end(&mut Vec::new()).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
+
+/// `propel runtime logs | head -n 1`
+#[cfg(unix)]
+#[test]
+fn a_log_whose_reader_has_seen_enough_ends_well() {
+    for args in [&[][..], &["-f"]] {
+        let t = TestEnv::new();
+        let (child, out) = showing_logs(&t, "while echo a line; do :; done", args);
+        drop(out);
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+    }
 }

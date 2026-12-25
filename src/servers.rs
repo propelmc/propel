@@ -9,12 +9,16 @@
 //! `dev-l1-…` a snapshot of one. Propel Dev's other snapshots have no name, but the port that its companion
 //! plugin listens on ([`COMPANION_PORT`]), which it lets nobody else use. What is nobody's of these is
 //! another program's, for whom Propel is only the runtime.
+//!
+//! **A snapshot is a module's only if that module can make it again** ([`Snapshot::owner`]), as `prune` goes
+//! by it. One that somebody took of a server they played on, or that holds a sleeping server's memory, isn't,
+//! whatever its name says, and neither is one of a kind that `propel` doesn't know.
 
 use crate::commands::Run;
 use crate::ctx::Ctx;
 use crate::dispatch::resolve_engine;
 use crate::engine::{Connect, Engine};
-use crate::error::Result;
+use crate::error::{Result, code};
 use crate::manifest;
 use crate::state::Installed;
 use serde::Deserialize;
@@ -30,6 +34,10 @@ const COMPANION_PORT: u16 = 7173;
 
 pub const BOX: &str = "box";
 pub const DEV: &str = "dev";
+/// Of the snapshots that the runtime made for itself: it also removes them.
+pub const RUNTIME: &str = "runtime";
+/// It makes some, the bases that builds start from, and shows them when asked.
+const BASES: &str = "snapshots.layers";
 
 /// The installed runtime.
 pub struct Runtime<'a> {
@@ -38,6 +46,7 @@ pub struct Runtime<'a> {
     ctx: &'a Ctx,
     exe: PathBuf,
     endpoint: String,
+    bases: bool,
     verbose: bool,
 }
 
@@ -70,6 +79,7 @@ fn reach<'a>(
         ctx: r.ctx,
         exe: bin.path,
         endpoint: c.endpoint,
+        bases: c.features.iter().any(|f| f == BASES),
         verbose,
     }))
 }
@@ -91,7 +101,15 @@ impl<'a> Runtime<'a> {
         self.look(&["ls", "--json"])
     }
 
+    /// Every snapshot, with those that the runtime made for itself.
     pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        if self.bases {
+            match self.look(&["snapshots", "ls", "--bases", "--json"]) {
+                // A runtime elsewhere can be newer than what asks it here.
+                Err(e) if e.code == code::INVALID_ARGUMENT => {}
+                r => return r,
+            }
+        }
         self.look(&["snapshots", "ls", "--json"])
     }
 
@@ -102,10 +120,10 @@ impl<'a> Runtime<'a> {
         self.engine().within(LOOK).typed(args, &mut |_| {})
     }
 
-    /// Ends the server `id`, which may have ended meanwhile.
-    pub fn end(&self, id: &str) -> Result<()> {
-        self.ask::<IgnoredAny>(&["kill", id, "--ignore-missing", "--json"])
-            .map(drop)
+    /// Ends the server `id`. `false`: there is none any more.
+    pub fn end(&self, id: &str) -> Result<bool> {
+        let ended: Vec<IgnoredAny> = self.ask(&["kill", id, "--ignore-missing", "--json"])?;
+        Ok(!ended.is_empty())
     }
 }
 
@@ -139,13 +157,26 @@ impl Server {
     /// The module (or other program) that started it, if there is any telling.
     pub fn owner(&self) -> Option<&str> {
         let of_snapshot = || self.snapshot_name.as_deref().and_then(owner_by_name);
-        let of_session = || self.name.as_deref().filter(|n| is_session(n)).map(|_| DEV);
+        let of_session = || self.session().map(|_| DEV);
         self.owner.as_deref().or_else(of_session).or_else(of_snapshot)
     }
 
     /// Whether one of Propel's modules started it, installed or not.
     pub fn is_ours(&self) -> bool {
         self.owner().is_some_and(|o| manifest::known(o).is_some())
+    }
+
+    /// The `propel dev` session whose server this is, by its name.
+    fn session(&self) -> Option<&str> {
+        self.name.as_deref().and_then(session)
+    }
+
+    /// Whether this one took the place of `old`: of the same owner, under the same name. The servers of a
+    /// session take turns with two names.
+    pub fn replaces(&self, old: &Server) -> bool {
+        let same_name = || self.name.is_some() && self.name == old.name;
+        let same_session = || self.session().is_some() && self.session() == old.session();
+        self.id != old.id && self.owner() == old.owner() && (same_name() || same_session())
     }
 
     /// Whether it uses memory. One that sleeps or has stopped only keeps its world.
@@ -159,10 +190,26 @@ impl Server {
     }
 }
 
-/// `dev-` and 12 hex digits of the project's path, and then maybe what it is for (`-next`).
-fn is_session(name: &str) -> bool {
-    let id = name.strip_prefix("dev-").and_then(|n| n.split('-').next());
-    id.is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+/// What ends with the servers `v`, for a question; `None` if there is nothing to lose.
+pub fn loss(v: &[Server]) -> Option<String> {
+    let dev = v.iter().filter(|s| s.owner() == Some(DEV));
+    let names: Vec<&str> = dev.map(Server::name).collect();
+    let whose = match names[..] {
+        [] => return None,
+        [_] if v.len() == 1 => "its world".to_owned(),
+        _ => format!("the world of {}", names.join(" and ")),
+    };
+    Some(format!("What changed in {whose} since the last reload is lost."))
+}
+
+/// The session in a server's name: `dev-` and 12 hex digits of the project's path, and then maybe `-next`.
+fn session(name: &str) -> Option<&str> {
+    let id = name.strip_prefix("dev-")?.split('-').next()?;
+    (id.len() == 12 && is_hex(id)).then_some(id)
+}
+
+fn is_hex(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn owner_by_name(snapshot: &str) -> Option<&'static str> {
@@ -173,8 +220,15 @@ fn owner_by_name(snapshot: &str) -> Option<&'static str> {
     }
 }
 
+/// A checkpoint that `propel dev` took itself: 16 hex digits and nothing after them. The runtime names one
+/// that a person takes of a dev server `dev-l1-…-snap-1`.
+fn is_dev_layer(name: &str) -> bool {
+    let hash = name.strip_prefix("dev-l1-");
+    hash.is_some_and(|h| h.len() == 16 && is_hex(h))
+}
+
 /// A snapshot, as the runtime's API describes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
     pub id: String,
@@ -184,6 +238,20 @@ pub struct Snapshot {
     artifacts: Artifacts,
     hot_state: Option<String>,
     bytes: u64,
+    /// `ephemeral`, or `durable`: it belongs to a volume.
+    lifecycle: Option<String>,
+    /// Only on one that was taken of a running server.
+    lineage: Option<Lineage>,
+    /// Only on one that the runtime made for itself.
+    base: Option<IgnoredAny>,
+    /// Why it can't be read.
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct Lineage {
+    kind: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -208,6 +276,19 @@ struct Artifacts {
 #[serde(default)]
 struct Mem {
     bytes: u64,
+    tiers: Tiers,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct Tiers {
+    hot: Option<Hot>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct Hot {
+    kind: String,
 }
 
 impl Snapshot {
@@ -215,8 +296,20 @@ impl Snapshot {
         self.name.as_deref().unwrap_or(&self.id)
     }
 
-    /// The module that made it. `None`: another program's.
+    /// The module that made it and can make it again, or [`RUNTIME`]. `None`: another program's, or there is
+    /// no telling.
     pub fn owner(&self) -> Option<&'static str> {
+        if self.base.is_some() {
+            return Some(RUNTIME);
+        }
+        let known = match (&self.lineage, &self.name) {
+            (None, _) => true,
+            (Some(l), Some(n)) => l.kind == "checkpoint" && is_dev_layer(n),
+            (Some(_), None) => false,
+        };
+        if !known || self.lifecycle.as_deref() != Some("ephemeral") {
+            return None;
+        }
         match &self.name {
             Some(n) => owner_by_name(n),
             None => (self.guest.ports.iter())
@@ -225,16 +318,23 @@ impl Snapshot {
         }
     }
 
+    /// Whether it is what an interrupted removal left. The runtime clears those away by itself.
+    pub fn is_remains(&self) -> bool {
+        self.error.as_deref() == Some("no manifest")
+    }
+
     /// The memory of each server from it, in MiB.
     pub fn memory_mib(&self) -> u64 {
         self.fingerprint.memory_mib
     }
 
-    /// What it takes of the disk: not its copy in memory, which `bytes` counts too.
+    /// What it takes of the disk. `bytes` also counts the copy that waits in memory; on a Mac that is a file
+    /// on the disk too.
     pub fn disk_bytes(&self) -> u64 {
-        let hot = self.hot_state.as_deref() == Some("present");
-        self.bytes
-            .saturating_sub(if hot { self.artifacts.mem.bytes } else { 0 })
+        let mem = &self.artifacts.mem;
+        let in_memory = self.hot_state.as_deref() == Some("present")
+            && mem.tiers.hot.as_ref().is_none_or(|h| h.kind != "disk");
+        self.bytes.saturating_sub(if in_memory { mem.bytes } else { 0 })
     }
 }
 

@@ -484,7 +484,7 @@ mod tests {
 {"error":{"code":"env_unsupported","message":"KVM is missing: run `sudo propel-engine setup`","retryable":false,"details":{"remedy":"sudo propel-engine setup --ci","id":"propel (run `propel-engine setup` first)","dependents":["propel-engine vm stop",3],"n":2}}}
 "#
             .to_vec(),
-            timed_out: false,
+            ..Output::default()
         });
         let ctx = t.ctx();
         let mut lines = Vec::new();

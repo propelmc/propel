@@ -748,7 +748,7 @@ impl TestEnv {
                 code: Some(0),
                 stdout: br#"{"schema":"propel.setup/v1","system":{"restart_pending":false}}"#.to_vec(),
                 stderr: b"Downloading assets\xe2\x80\xa6\n".to_vec(),
-                timed_out: false,
+                ..Output::default()
             }
         });
         self.runner.on_engine("uninstall", |_| {
@@ -916,7 +916,10 @@ impl TestEnv {
         });
         self.runner
             .on_engine("ls", move |_| Output::ok(servers.to_string()));
-        self.runner.on_engine("kill", |_| Output::ok("[]"));
+        self.runner.on_engine("kill", |c| {
+            let id = &engine_args(c)[1];
+            Output::ok(serde_json::json!([{ "id": id, "state": "gone" }]).to_string())
+        });
         self.runner.on_engine("snapshots", move |c| {
             Output::ok(match engine_args(c)[1].as_str() {
                 "ls" => snapshots.to_string(),
@@ -962,7 +965,7 @@ pub fn three_servers() -> (serde_json::Value, serde_json::Value) {
     let snapshot = |id: &str, name: Option<&str>, memory: u64, ports: serde_json::Value| {
         serde_json::json!({
             "id": id, "name": name, "fingerprint": { "memory_mib": memory }, "guest": { "ports": ports },
-            "bytes": 700_u64 << 20,
+            "bytes": 700_u64 << 20, "lifecycle": "ephemeral",
         })
     };
     let mut lab = server("ins_1", "lab", "snp_box", "127.0.0.1:25600");

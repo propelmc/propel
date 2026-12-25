@@ -4,13 +4,16 @@
 //! It looks and never wakes a runtime. None installed and one that sleeps are answers, exit 0; one that
 //! doesn't answer is `daemon_unreachable`. A server that sleeps or has stopped has no memory promised.
 //!
+//! A snapshot's owner is the module that can make it again; `runtime` is that of the runtime's own, `null` that
+//! of any other.
+//!
 //! `--json` prints `{"schema": "propel.status/v1", "runtime": {"version", "running"} | null, "memory_mib",
 //! "servers": [{"id", "name", "owner", "state", "memory_mib", "address", "created_at"}], "snapshots":
 //! [{"owner", "count", "bytes"}]}`; what isn't known is `null`.
 
 use super::Run;
 use crate::error::Result;
-use crate::servers::{self, BOX, DEV, Server, Snapshot};
+use crate::servers::{self, BOX, DEV, RUNTIME, Server, Snapshot};
 use crate::state::{self, Installed};
 use serde_json::json;
 
@@ -76,10 +79,16 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
     r.ui.info("Runtime", &format!("{}, {state}", rt.version));
     if !kept.is_empty() {
         let of = |(owner, (n, bytes)): (&Option<&str>, &(usize, u64))| {
-            let of = owner.unwrap_or("other programs");
-            format!("{n} of {of} ({})", servers::size(*bytes))
+            let of = match *owner {
+                Some(RUNTIME) => "of the runtime".to_owned(),
+                Some(o) => format!("of {o}"),
+                None => "other".to_owned(),
+            };
+            format!("{n} {of} ({})", servers::size(*bytes))
         };
-        let line: Vec<String> = kept.iter().map(of).collect();
+        // The others last.
+        let (known, other): (Vec<_>, Vec<_>) = kept.iter().partition(|(owner, _)| owner.is_some());
+        let line: Vec<String> = known.into_iter().chain(other).map(of).collect();
         r.ui.info("Snapshots", &line.join(", "));
     }
     r.ui.end_block();

@@ -278,10 +278,8 @@ fn module_checks_that_go_wrong() {
     module_says(
         &t,
         Output {
-            code: None,
-            stdout: vec![],
-            stderr: vec![],
             timed_out: true,
+            ..Output::default()
         },
     );
     let m = find(&rows(&t, &[]), "module:dev", "doctor").clone();
@@ -299,7 +297,7 @@ fn module_checks_that_go_wrong() {
             code: None,
             stdout: b"{}".to_vec(),
             stderr: vec![],
-            timed_out: false,
+            ..Output::default()
         },
     );
     assert_eq!(

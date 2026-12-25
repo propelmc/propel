@@ -1,20 +1,23 @@
 //! `propel prune [--all] [--json]`: removes the snapshots of Propel's modules that can't be used any more
 //! (expired, or made for another machine), and what interrupted work left; with `--all` every one that no
-//! server uses. All of it can be made again, so it asks nothing. The worlds in volumes can't, and stay.
+//! server uses. It removes only what it knows can be made again ([`Snapshot::owner`]), so it asks nothing.
+//! Everything else stays and is counted: other programs' snapshots, those that hold a world somebody played
+//! in, and those of a kind that is newer than this `propel`.
 //!
 //! `propel` does it itself and asks no module: the rule is the same for each, and it also reaches what a
-//! removed module left. Another program's snapshots stay. The runtime's own sweep makes no difference
-//! between owners, so it first says what it would take: with another program's snapshot in that, it doesn't
-//! run.
+//! removed module left. The runtime's own sweep knows no owners, so it first says what it would take: with a
+//! snapshot in that which has to stay, it doesn't run.
 //!
 //! The runtime is woken, as only it can tell and remove.
 //!
-//! `--json` prints `{"schema": "propel.prune/v1", "removed": [ids], "freed_bytes" (of the disk), "in_use": [ids]}`.
+//! `--json` prints `{"schema": "propel.prune/v1", "removed": [ids], "freed_bytes" (of the disk), "in_use": [ids],
+//! "left": [ids]}`, `left` being what it doesn't know. If it fails on the way, the error's `details` have
+//! `removed` and `freed_bytes` too.
 
 use super::Run;
 use crate::cli::PruneArgs;
 use crate::error::{Error, Result, code};
-use crate::servers::{self, Snapshot};
+use crate::servers::{self, RUNTIME, Runtime, Snapshot};
 use crate::state::Installed;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -25,7 +28,6 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Sweep {
-    freed_bytes: u64,
     details: Vec<Dead>,
 }
 
@@ -35,6 +37,7 @@ struct Dead {
     /// A snapshot's id, or a file.
     what: String,
     reason: String,
+    bytes: u64,
 }
 
 pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> {
@@ -44,7 +47,7 @@ pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> 
     sp.finish();
     let Some(d) = done? else {
         if r.global.json {
-            r.json(&json!({ "schema": "propel.prune/v1", "removed": [], "freed_bytes": 0, "in_use": [] }));
+            r.json(&json!({ "schema": "propel.prune/v1", "removed": [], "freed_bytes": 0, "in_use": [], "left": [] }));
         }
         r.ui.status("Nothing to remove: the Propel runtime isn't installed");
         r.ui.end_view();
@@ -56,6 +59,7 @@ pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> 
             "removed": d.removed,
             "freed_bytes": d.freed_bytes,
             "in_use": d.in_use,
+            "left": d.left.iter().map(|s| &s.id).collect::<Vec<_>>(),
         }));
         return Ok(0);
     }
@@ -79,10 +83,23 @@ pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> 
             servers::size(d.spare.1)
         ));
     }
+    if !d.left.is_empty() {
+        let (stay, they) = match d.left.len() {
+            1 => ("1 other stays".to_owned(), "it"),
+            n => (format!("{n} others stay"), "they"),
+        };
+        let shown: Vec<&str> = d.left.iter().take(SHOWN).map(Snapshot::name).collect();
+        let more = if d.left.len() > SHOWN { ", …" } else { "" };
+        r.ui.hint(&format!(
+            "{stay}: {}{more}. Propel doesn't know that {they} can be made again",
+            shown.join(", ")
+        ));
+    }
     if let Some(s) = d.blocked {
         r.ui.warning(&format!(
-            "Leftovers stay: with them would go the snapshot {s} of another program, which is broken"
+            "The leftovers of interrupted work stay too: the snapshot {s} is broken, and would go with them"
         ));
+        r.ui.hint("Remove it with the program that made it, then run 'propel prune' again");
     }
     r.ui.end_view();
     Ok(0)
@@ -91,6 +108,8 @@ pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> 
 /// How long to wait for the runtime to finish a snapshot: it removes nothing meanwhile. After a server
 /// started from a new one it still writes it to the disk.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How many of the snapshots that stay are named.
+const SHOWN: usize = 3;
 
 /// `ask`, until the runtime isn't at work on a snapshot any more.
 fn patiently<T>(patience: Duration, ask: impl Fn() -> Result<T>) -> Result<T> {
@@ -121,7 +140,9 @@ struct Done {
     in_use: Vec<String>,
     /// Without it: how many more it would remove, and their size.
     spare: (usize, u64),
-    /// The other program's snapshot that kept the sweep from running.
+    /// What it doesn't know.
+    left: Vec<Snapshot>,
+    /// The one of those that kept the sweep from running.
     blocked: Option<String>,
 }
 
@@ -130,6 +151,21 @@ fn prune(r: &Run, a: &PruneArgs, state: &Result<Installed>) -> Result<Option<Don
         return Ok(None);
     };
     let mut done = Done::default();
+    match fill(&rt, a, &mut done) {
+        Ok(()) => Ok(Some(done)),
+        Err(e) if done.removed.is_empty() => Err(e),
+        Err(e) => Err(e
+            .with_detail(format!(
+                "{} ({}) had been removed by then",
+                count(done.removed.len()),
+                servers::size(done.freed_bytes)
+            ))
+            .with_field("removed", json!(done.removed))
+            .with_field("freed_bytes", json!(done.freed_bytes))),
+    }
+}
+
+fn fill(rt: &Runtime, a: &PruneArgs, done: &mut Done) -> Result<()> {
     let snapshots = rt.snapshots()?;
     let servers = rt.servers()?;
     let would: Sweep = patiently(PATIENCE, || {
@@ -137,7 +173,16 @@ fn prune(r: &Run, a: &PruneArgs, state: &Result<Installed>) -> Result<Option<Don
     })?;
     let dead = |s: &Snapshot| would.details.iter().any(|d| d.what == s.id);
     let used = |s: &Snapshot| servers.iter().any(|x| x.snapshot == s.id);
-    for s in snapshots.iter().filter(|s| s.owner().is_some()) {
+    for s in &snapshots {
+        match s.owner() {
+            Some(RUNTIME) => continue,
+            None if s.is_remains() => continue,
+            None => {
+                done.left.push(s.clone());
+                continue;
+            }
+            Some(_) => {}
+        }
         if used(s) {
             if a.all {
                 done.in_use.push(s.id.clone());
@@ -165,20 +210,22 @@ fn prune(r: &Run, a: &PruneArgs, state: &Result<Installed>) -> Result<Option<Don
     }
     // The sweep is told to keep these two kinds.
     let kept = ["expired", "stale"];
-    let other = |s: &&Snapshot| {
-        let mut taken = would
-            .details
-            .iter()
-            .filter(|d| !kept.contains(&d.reason.as_str()));
-        s.owner().is_none() && taken.any(|d| d.what == s.id)
-    };
-    if let Some(s) = snapshots.iter().find(other) {
+    let taken =
+        |s: &&Snapshot| (would.details.iter()).any(|d| d.what == s.id && !kept.contains(&d.reason.as_str()));
+    if let Some(s) = done.left.iter().find(taken) {
         done.blocked = Some(s.name().to_owned());
-    } else {
-        let sweep = ["snapshots", "prune", "--keep-expired", "--keep-stale", "--json"];
-        done.freed_bytes += patiently(PATIENCE, || rt.ask::<Sweep>(&sweep))?.freed_bytes;
+        return Ok(());
     }
-    Ok(Some(done))
+    let sweep = ["snapshots", "prune", "--keep-expired", "--keep-stale", "--json"];
+    let swept: Sweep = patiently(PATIENCE, || rt.ask(&sweep))?;
+    // Of a snapshot it counts the copy in memory too.
+    let disk = |d: &Dead| {
+        let of = snapshots.iter().find(|s| s.id == d.what);
+        of.filter(|s| !s.is_remains())
+            .map_or(d.bytes, Snapshot::disk_bytes)
+    };
+    done.freed_bytes += swept.details.iter().map(disk).sum::<u64>();
+    Ok(())
 }
 
 #[cfg(test)]

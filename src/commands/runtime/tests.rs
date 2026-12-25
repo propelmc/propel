@@ -158,7 +158,9 @@ fn stop_names_what_ends_with_it_and_asks() {
     assert_eq!(t.run(&["runtime", "stop"]).code, 130);
     assert_eq!(
         t.prompt.asked(),
-        ["Stop the Propel runtime, and with it its servers (lab, dev-0123456789ab, nightly)?"]
+        [
+            "Stop the Propel runtime, and with it its servers (lab, dev-0123456789ab, nightly)? What changed in the world of dev-0123456789ab since the last reload is lost."
+        ]
     );
     assert!(ran(&t).is_empty());
     t.prompt.answer(Some(true));
@@ -212,6 +214,21 @@ fn stop_of_one_that_hangs_says_what_is_not_known() {
         t.prompt.asked()
     );
     assert!(is_sudo(t.runner.calls().last().unwrap()));
+
+    // Another reason isn't called that.
+    let t = with_service();
+    t.runner.on_engine("ls", |_| {
+        Output::failed(
+            1,
+            r#"{"error":{"code":"internal","message":"a record is unreadable"}}"#,
+        )
+    });
+    t.prompt.answer(Some(false));
+    assert_eq!(t.run(&["runtime", "stop"]).code, 130);
+    assert_eq!(
+        t.prompt.asked(),
+        ["Stop the Propel runtime? The servers that would end with it aren't known: a record is unreadable"]
+    );
 }
 
 #[test]
@@ -241,12 +258,57 @@ fn listens() {
     let Ok(socket) = std::env::var("TEST_LISTEN") else {
         return;
     };
-    if std::env::var("TEST_DEAF").is_ok() {
+    let on_term = std::env::var("TEST_ON_TERM").unwrap();
+    if on_term != "end" {
+        extern "C" fn saves_first(_: libc::c_int) {
+            // SAFETY: both may be called in a handler.
+            unsafe {
+                libc::sleep(1);
+                libc::_exit(7);
+            }
+        }
+        let slow = saves_first as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        let handler = if on_term == "save" { slow } else { libc::SIG_IGN };
         // SAFETY: nothing else handles signals here.
-        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+        unsafe { libc::signal(libc::SIGTERM, handler) };
     }
     let _l = std::os::unix::net::UnixListener::bind(socket).unwrap();
     std::thread::sleep(Duration::from_secs(60));
+}
+
+/// This program as `name`, listening on `socket`. What it does on SIGTERM: `end`, `save` for a second first
+/// and exit with 7, or `nothing`.
+#[cfg(unix)]
+fn listening(t: &TestEnv, name: &str, socket: &Path, on_term: &str) -> std::process::Child {
+    let program = t.dir.path().join(name);
+    if !program.exists() {
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    }
+    let _ = std::fs::remove_file(socket);
+    let mut c = std::process::Command::new(program);
+    c.args(["--exact", "commands::runtime::tests::listens"])
+        .env("TEST_LISTEN", socket)
+        .env("TEST_ON_TERM", on_term)
+        .stdout(std::process::Stdio::null());
+    let child = loop {
+        match c.spawn() {
+            // What another test starts just now has the copy open for writing until it runs.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r => break r.unwrap(),
+        }
+    };
+    while std::os::unix::net::UnixStream::connect(socket).is_err() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child
+}
+
+/// Its end, waited for at once: a zombie still counts as a process.
+#[cfg(unix)]
+fn reaped(mut child: std::process::Child) -> std::thread::JoinHandle<std::process::ExitStatus> {
+    std::thread::spawn(move || child.wait().unwrap())
 }
 
 #[cfg(unix)]
@@ -255,31 +317,47 @@ fn the_listener_ends() {
     use std::os::unix::process::ExitStatusExt;
     let t = with_service();
     let socket = t.dir.path().join("propel.sock");
-    let start = |deaf: Option<&str>| {
-        let _ = std::fs::remove_file(&socket);
-        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-        c.args(["--exact", "commands::runtime::tests::listens"])
-            .env("TEST_LISTEN", &socket)
-            .stdout(std::process::Stdio::null());
-        if let Some(d) = deaf {
-            c.env("TEST_DEAF", d);
-        }
-        let mut child = c.spawn().unwrap();
-        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // Reaped at once: a zombie still counts as a process.
-        std::thread::spawn(move || child.wait().unwrap().signal())
-    };
-    let child = start(None);
     let host = format!("unix:{}", socket.display());
+    let child = reaped(listening(&t, PROGRAM, &socket, "end"));
     let o = t.run(&["--host", &host, "runtime", "stop", "--force"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert_eq!(child.join().unwrap(), Some(libc::SIGTERM));
+    assert_eq!(child.join().unwrap().signal(), Some(libc::SIGTERM));
+    // Nothing starts one there.
+    assert!(!o.err.contains("when it is needed"), "{}", o.err);
 
-    let child = start(Some("1"));
+    // One that doesn't answer may be busy saving worlds, and gets the same time for it.
+    t.hanging();
+    let child = reaped(listening(&t, PROGRAM, &socket, "save"));
+    let o = t.run(&["--host", &host, "runtime", "stop", "--force"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(child.join().unwrap().code(), Some(7), "killed before it was done");
+    assert!(PATIENCE >= Duration::from_secs(90), "what systemd gives it");
+
+    let child = reaped(listening(&t, PROGRAM, &socket, "nothing"));
     end_listener(&socket, Duration::from_millis(100)).unwrap();
-    assert_eq!(child.join().unwrap(), Some(libc::SIGKILL));
+    assert_eq!(child.join().unwrap().signal(), Some(libc::SIGKILL));
     // Its socket is left, with nobody there.
     assert!(end_listener(&socket, Duration::ZERO).is_err());
+}
+
+/// An address that is wrong must not cost another program its life.
+#[cfg(unix)]
+#[test]
+fn another_programs_socket_is_left_alone() {
+    let t = with_service();
+    t.hanging();
+    let socket = t.dir.path().join("other.sock");
+    let mut child = listening(&t, "database", &socket, "end");
+    let host = format!("unix:{}", socket.display());
+    let o = t.run(&["--host", &host, "runtime", "stop", "--force"]);
+    assert_eq!((o.code, o.out.contains("Stopped")), (14, false), "{o:?}");
+    let who = format!(
+        "listens database (process {}), not the Propel runtime",
+        child.id()
+    );
+    assert!(o.err.contains(&who), "{}", o.err);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(child.try_wait().unwrap().is_none(), "it was ended");
+    child.kill().unwrap();
+    child.wait().unwrap();
 }
