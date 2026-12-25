@@ -205,6 +205,79 @@ fn all_removes_propel() {
     );
 }
 
+/// [`two_modules`] and Box, with these in its folder of saved servers.
+fn with_box(saved: &[&str]) -> TestEnv {
+    let t = two_modules();
+    let mut s = t.state();
+    t.installed_module(&mut s, "box", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    for name in saved {
+        std::fs::create_dir_all(t.root().path().join("box-saved").join(name)).unwrap();
+    }
+    t
+}
+
+#[test]
+fn saved_servers_stay_and_are_named() {
+    // `.old.lab`: Box was killed as it put a new `lab` in its place.
+    for saved in ["lab", ".old.lab"] {
+        for args in [&["uninstall", "box"][..], &["uninstall", "--all", "--yes"]] {
+            let t = with_box(&[saved, ".new.1"]);
+            let dir = t.root().path().join("box-saved");
+            let stay = format!(
+                "The servers saved with 'propel box snapshot' stay in {}",
+                dir.display()
+            );
+            let o = t.run(args);
+            assert_eq!(o.code, 0, "{o:?}");
+            assert!(
+                o.out
+                    .contains(&format!("{stay}. Delete that folder if you don't need them")),
+                "{o:?}"
+            );
+            assert!(dir.join(saved).exists());
+
+            let t = with_box(&[saved]);
+            let dir = t.root().path().join("box-saved");
+            let o = t.run(&[args, &["--json"]].concat());
+            assert_eq!(o.code, 0, "{o:?}");
+            let kept = &o.json()["kept"];
+            assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+            assert!(
+                kept[0]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("stay in {}", dir.display())),
+                "{kept}"
+            );
+        }
+    }
+    // Box was removed before: `--all` says it, another module doesn't.
+    let t = with_box(&["lab"]);
+    assert_eq!(t.run(&["uninstall", "box"]).code, 0);
+    let o = t.run(&["uninstall", "dev"]);
+    assert!(!format!("{o:?}").contains("box snapshot"), "{o:?}");
+    let o = t.run(&["uninstall", "--all", "--yes"]);
+    assert!(o.out.contains("box snapshot"), "{o:?}");
+}
+
+#[test]
+fn without_saved_servers_none_are_named() {
+    // Box's own files are no saved servers.
+    for saved in [&[][..], &[".lock", ".name.lab", ".box.1", ".new.1"]] {
+        for args in [&["uninstall", "box"][..], &["uninstall", "--all", "--yes"]] {
+            let t = with_box(saved);
+            let o = t.run(&[args, &["--json"]].concat());
+            assert_eq!(o.json()["kept"], serde_json::json!([]), "{o:?}");
+        }
+    }
+    // What can't be read may be some.
+    let t = with_box(&[]);
+    std::fs::write(t.root().path().join("box-saved"), "").unwrap();
+    let o = t.run(&["uninstall", "box"]);
+    assert!(o.out.contains("box snapshot"), "{o:?}");
+}
+
 /// What modules and the runtime leave in the root goes too, and so the root itself.
 #[test]
 fn all_leaves_no_cache_and_no_lock() {

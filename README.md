@@ -59,6 +59,8 @@ propel uninstall dev      # remove a module and its cache (`--all`: remove Prope
 
 `propel`'s own commands take `--json` (one JSON object on stdout, or an error as JSON on stderr), `-q` (only results, warnings and errors) and `-v`, before or after the command. What you asked for goes to stdout; progress, hints, warnings and errors go to stderr. The exit code says what kind of thing went wrong: see [the table](docs/module-contract.md#exit-codes).
 
+`propel uninstall` leaves the servers that you saved with `propel box snapshot`, and says where they are: in `box-saved` in Propel's home. To remove them, use `propel box prune NAME` before, or delete that folder.
+
 `propel prune` never removes what can't be made again, such as a snapshot that you took of a server you played on. It counts what stays.
 
 If the runtime itself makes trouble, `propel runtime logs` shows its log and `propel runtime stop` ends it, after a question if servers run in it. It starts again when it is needed.

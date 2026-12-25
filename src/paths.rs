@@ -119,6 +119,22 @@ impl Root {
         m.cache.map(|c| self.0.join(c))
     }
 
+    /// Where module `m` keeps things of the user's that can't be made again, if there are any now. Its own
+    /// files there begin with a dot (locks, what is half written), but for `.old.NAME`: the only copy,
+    /// if the module was killed as it put a new one in its place. One that can't be read counts.
+    pub fn module_saved(&self, m: &crate::manifest::Known) -> Option<PathBuf> {
+        let dir = self.0.join(m.saved?.dir);
+        let theirs = |name: &OsStr| {
+            let name = name.to_string_lossy();
+            !name.starts_with('.') || name.starts_with(".old.")
+        };
+        let any = match std::fs::read_dir(&dir) {
+            Ok(mut entries) => entries.any(|e| e.map_or(true, |e| theirs(&e.file_name()))),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        };
+        any.then_some(dir)
+    }
+
     /// What runtimes before 0.4 kept on macOS: their VM, and Lima's files.
     pub fn lima(&self) -> PathBuf {
         self.0.join("lima")

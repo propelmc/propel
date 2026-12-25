@@ -6,6 +6,9 @@
 //! remains (or with `--all`), `propel` asks (unless `--yes`; the answer defaults to no) whether to
 //! remove the runtime too, with its cached snapshots and the worlds in its volumes, which are nowhere else.
 //!
+//! What a module keeps for the user that can't be made again (`Known::saved`: the servers saved with
+//! `propel box snapshot`) stays, also with `--all`. If there is any, the output says where, and `kept` too.
+//!
 //! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
 //! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
 //! from `PROPEL_ENGINE` or `PATH` is someone else's and stays. On Linux, a non-root user's `sudo`
@@ -279,6 +282,16 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         let yes = if r.can_ask() { "" } else { " --yes" };
         r.ui.status(&format!("{stays}. 'propel uninstall --all{yes}' removes it"));
         kept.push(stays.to_owned());
+    }
+    // With `--all` also of modules removed earlier.
+    for m in manifest::MODULES {
+        if (a.all || targets.iter().any(|n| n == m.name))
+            && let (Some(saved), Some(dir)) = (m.saved, ctx.root.module_saved(m))
+        {
+            let stay = format!("The {} stay in {}", saved.what, dir.display());
+            r.ui.status(&format!("{stay}. Delete that folder if you don't need them"));
+            kept.push(stay);
+        }
     }
     let path = if a.all {
         let path = remove_propel(r, &mut kept);

@@ -50,6 +50,16 @@ pub struct Known {
     /// fill, and removed with it. Only a name the module itself uses, since a shared `<root>`
     /// holds other tools' files too.
     pub cache: Option<&'static str>,
+    /// What it keeps for the user in `<root>` that can't be made again, if it does: it is never removed.
+    pub saved: Option<Kept>,
+}
+
+/// Things of the user's in a directory of `<root>`, which a module put there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    pub dir: &'static str,
+    /// For people, in the plural.
+    pub what: &'static str,
 }
 
 /// The first-party registry (spec §4.2): `dev` (Propel Dev) and `box` (Propel Box, also
@@ -61,6 +71,7 @@ pub const MODULES: &[Known] = &[
         title: "Propel Dev",
         released: true,
         cache: Some("dev-cache"),
+        saved: None,
     },
     Known {
         name: "box",
@@ -68,6 +79,10 @@ pub const MODULES: &[Known] = &[
         title: "Propel Box",
         released: true,
         cache: None,
+        saved: Some(Kept {
+            dir: "box-saved",
+            what: "servers saved with 'propel box snapshot'",
+        }),
     },
     Known {
         name: "host",
@@ -75,6 +90,7 @@ pub const MODULES: &[Known] = &[
         title: "Propel Host",
         released: false,
         cache: None,
+        saved: None,
     },
 ];
 

@@ -67,7 +67,8 @@ sees.
    | server | a Minecraft server that runs, whoever started it | instance |
    | box | a server that `propel box` started | |
    | session | a running `propel dev` | |
-   | snapshot | a saved server that others start from | base, base server; layer only with `-v` and in docs of the inside |
+   | snapshot | a server as it was at one moment, with its memory, that others start from | base, base server; layer only with `-v` and in docs of the inside |
+   | saved server | the files of a box that `propel box snapshot` keeps for `--from` | snapshot |
    | recipe | a `propel.toml` | |
    | dev world | what `propel dev` keeps between servers | |
 
@@ -81,6 +82,7 @@ sees.
    | `--all` | every one of them |
    | `--eula` | I accept Minecraft's EULA |
    | `--recipe PATH` | the server from this recipe |
+   | `--from NAME` | the server from this saved one |
    | `--project [DIR]` | the server and the plugin of this project |
    | `--mem SIZE` | the server's memory (`memory_mib` in a recipe) |
    | `--refresh` | look for newer builds |
@@ -91,7 +93,8 @@ sees.
    | `-f`, `--follow` and `--tail N` | go on with new lines, and only the last N. For logs only |
 
 5. `-q`, `-v`, `-h`, `-y` and `-f` are the only short forms.
-6. The same act has the same verb: `run`, `start`, `stop`, `exec`, `logs`, `cp`, `ls`, `prune`, `status`.
+6. The same act has the same verb: `run`, `start`, `stop`, `exec`, `logs`, `cp`, `snapshot`, `ls`, `prune`,
+   `status`.
 7. A duration is `500ms`, `30s` or `1m30s`; a bare number is seconds. A size is `512M` or `2G`; a bare number
    is MiB. What is printed says `MiB` and `GiB`.
 8. A server is written `paper@1.21.11`, wherever one is named.
@@ -154,7 +157,9 @@ sees.
    | `.propel/session.json` | `propel dev` | What runs of the project, see below |
    | `.propel/session.lock` | `propel dev` | Nothing in it: whether it is locked, see below |
    | `.propel/dev-world/`, in native mode `.propel/native/dev-world/` | `propel dev` | `NAME/`: the world, with its nether, end and players. `@plugins/PLUGIN/`: a plugin's data |
-   | `build/propel/metadata.json` | `propel dev`'s Gradle plugin | `jarPath`: the built plugin, relative to the project. `pluginName`, `version` |
+   | `build/propel/metadata.json` | `propel dev` | `jarPath`: the built plugin, relative to the project. `version`. `pluginName`: missing if the project has no `plugin.yml` or `paper-plugin.yml`, and for a moment after each build |
+   | `box-saved/NAME/` in Propel's home | `propel box` | `propel.toml`: a recipe for this saved server. It can't be made again, so it stays after `propel uninstall`, which says so |
+   | `box-recipes/` in Propel's home | `propel box` | Nothing: the recipes that its servers were started with, for `propel box snapshot` |
 
    In `session.json`, a key that has no value is left out, and a reader accepts keys that it doesn't know:
 
