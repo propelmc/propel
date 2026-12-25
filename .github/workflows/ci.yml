@@ -1,5 +1,5 @@
 # Every push and pull request: the checks scripts/pre-push.sh runs locally, on Linux, macOS and
-# Windows, plus the static musl build, the coverage gate and a pull request's title.
+# Windows, plus the static musl build, the coverage gate, the action and a pull request's title.
 name: ci
 
 on:
@@ -91,6 +91,15 @@ jobs:
       # docs/module-contract.md. The script wants a POSIX system.
       - if: runner.os != 'Windows'
         run: scripts/check-module.sh target/debug/propel
+
+  # The action as other repositories run it, with the published releases: `v0` gives it to all of them.
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./
+      - run: propel version
 
   # The release build of the Linux targets: static, and runs anywhere.
   musl:

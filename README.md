@@ -72,12 +72,14 @@ Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows). To 
 Run disposable Minecraft servers directly in plugin CI on GitHub's x64 `ubuntu-latest` KVM runners:
 
 ```yaml
-- uses: propelmc/propel@v0.1.4      # installs `propel` + `box` (default)
+- uses: propelmc/propel@v0          # installs `propel` + `box` (default)
 - run: ./gradlew build
 - run: propel run paper@1.21.4 --eula --plugin build/libs/my-plugin.jar -- ./gradlew test
 ```
 
 Any build tool or test framework works: `propel run` restores a fresh server, exports `PROPEL_SERVER_ADDR` / `PROPEL_SERVER_HOST` / `PROPEL_SERVER_PORT` to the command after `--`, and tears the server down on exit. Use `strategy.matrix` to test multiple server versions in parallel. See [action.yml](action.yml).
+
+`v0` follows the releases; to pin exact versions instead, name them: `uses: propelmc/propel@v0.1.2` with `version: 0.1.2` and `modules: box@0.2.0`.
 
 ## Developing
 

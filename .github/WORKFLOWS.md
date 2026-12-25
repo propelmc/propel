@@ -1,7 +1,10 @@
 # `.github/`
 
 - `workflows/ci.yml`: every push and pull request (see its header).
-- `workflows/release.yml`: a `v*` tag's draft release (see its header).
+- `workflows/release.yml`: a `v1.2.3` tag's draft release (see its header).
+- `workflows/major-tag.yml`: moves `v0`, which `uses: propelmc/propel@v0` names, to a release that is
+  published. If a run fails: `git push -f origin 'v1.2.3^{}:refs/tags/v1'`. In a clone, `git fetch --tags`
+  refuses a tag that has moved; `git fetch --tags --force` takes it.
 - `minisign.pub`: the public half of Propel's release signing key. `propel` compiles it in
   (`src/ctx.rs` `RELEASE_PUBKEY`) to verify every `engine.json`, `module.json` and `cli.json`
   before it reads them, the installers carry its key line (`tests/installers.rs` keeps them

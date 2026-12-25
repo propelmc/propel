@@ -25,7 +25,7 @@
 #
 # Not covered: tests on real macOS and Windows hosts (ci.yml's matrix), install.ps1 (it needs
 # PowerShell: ci.yml's Windows job runs it), the PR title (ci.yml's pr-title job: the same
-# scripts/check-commit-msg.sh), and the release build (release.yml).
+# scripts/check-commit-msg.sh), the action (ci.yml's action job), and the release build (release.yml).
 set -uo pipefail
 
 fast=0
@@ -172,8 +172,10 @@ shell_checks() {
   step "commit-msg tests" scripts/test-check-commit-msg.sh
   if have jq; then
     step "check-module tests" scripts/test-check-module.sh
+    step "major tag tests" scripts/test-move-major-tag.sh
   else
     skip "check-module tests" "install jq"
+    skip "major tag tests" "install jq"
   fi
   if have shellcheck; then
     # shellcheck disable=SC2016 # expanded by the inner bash

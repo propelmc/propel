@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# setup-propel: the front door for Minecraft plugin CI (`uses: propelmc/propel@v0.1.4`). Installs
+# setup-propel: the front door for Minecraft plugin CI (`uses: propelmc/propel@v0`). Installs
 # `propel` with this action's own install.sh, then `propel install <modules> --yes` (Propel Box,
 # `box`, by default), which downloads the Propel runtime and sets it up (`--ci`: the KVM udev
 # rule, the socket-activated service), and gives the runner user the service's socket and API
 # token through POSIX ACLs. Later steps build the plugin with any build tool and run a disposable
 # server with `propel run` (short for `propel box run`), optionally around a test command:
 #
-#   - uses: propelmc/propel@v0.1.4
+#   - uses: propelmc/propel@v0
 #   - run: ./gradlew build
 #   - run: propel run paper@1.21.4 --eula --plugin build/libs/my-plugin.jar -- ./gradlew test
 #
@@ -113,16 +113,33 @@ runs:
       run: |
         set -euo pipefail
         me=$(id -un)
-        # The first request starts propel.service, which creates the API token as it starts.
-        for _ in $(seq 1 100); do
-          sudo curl -fsS --max-time 10 --unix-socket /run/propel/propel.sock http://propel/v1/health -o /dev/null 2> /dev/null && break
+        # The runtime itself says where it is reached (its `connect --json`), so that a later one may
+        # move that. Asking starts propel.service, which creates the API token as it starts.
+        runtime=$(jq -r '(.runtime // .engine) | .system.path // .path' "$RUNNER_TEMP/propel-version.json")
+        socket=
+        while [ "$SECONDS" -lt 60 ]; do
+          socket=$(sudo "$runtime" connect --json 2> /dev/null | jq -r .endpoint) && [ -n "$socket" ] && break
           sleep 0.3
         done
-        for _ in $(seq 1 100); do sudo test -s /var/lib/propel/api-token && break; sleep 0.1; done
-        sudo test -s /var/lib/propel/api-token || { echo "::error::the Propel service made no API token"; exit 1; }
-        echo "::add-mask::$(sudo cat /var/lib/propel/api-token)"
+        case $socket in
+          unix:*) socket=${socket#unix:} ;;
+          *) sudo "$runtime" connect --json || true
+             echo "::error::the Propel service doesn't say where its socket is"
+             exit 1 ;;
+        esac
+        # Only a connection over TCP needs the token, so only that one names its file.
+        token=
+        while [ "$SECONDS" -lt 90 ]; do
+          token=$(sudo "$runtime" connect --json --host http://127.0.0.1:7171 2> /dev/null | jq -r '.token_file // empty') && [ -n "$token" ] && break
+          sleep 0.3
+        done
+        if [ -z "$token" ] || ! sudo test -s "$token"; then
+          echo "::error::the Propel service made no API token"
+          exit 1
+        fi
+        echo "::add-mask::$(sudo cat "$token")"
         # Read-write on the socket is what connect(2) needs; ACLs survive service restarts.
-        sudo setfacl -m "u:$me:rw" /run/propel/propel.sock
-        sudo setfacl -m "u:$me:r" /var/lib/propel/api-token
-        curl -fsS --max-time 10 --unix-socket /run/propel/propel.sock http://propel/v1/health > /dev/null
+        sudo setfacl -m "u:$me:rw" "$socket"
+        sudo setfacl -m "u:$me:r" "$token"
+        curl -fsS --max-time 10 --unix-socket "$socket" http://propel/v1/health > /dev/null
         echo "$me can use the Propel service"
