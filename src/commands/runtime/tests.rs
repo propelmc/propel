@@ -27,7 +27,7 @@ fn with_service() -> TestEnv {
 /// The command lines run, without directories, but for what the runtime was asked.
 fn ran(t: &TestEnv) -> Vec<String> {
     let line = |c: &Cmd| {
-        let dir = format!("{}/", t.path_dir().display());
+        let dir = format!("{}{}", t.path_dir().display(), std::path::MAIN_SEPARATOR);
         c.display().replace(&dir, "")
     };
     let calls = t.runner.calls();
