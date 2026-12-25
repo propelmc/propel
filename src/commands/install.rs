@@ -551,6 +551,8 @@ impl ModuleReport {
             "version": self.version,
             "previous": self.previous,
             "unchanged": self.unchanged,
+            "runtime": self.engine.json(),
+            // Its name before.
             "engine": self.engine.json(),
         })
     }

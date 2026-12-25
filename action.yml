@@ -105,7 +105,7 @@ runs:
         echo "modules=${mods[*]}" >> "$GITHUB_OUTPUT"
         "$propel" version --json > "$RUNNER_TEMP/propel-version.json"
         echo "version=$(jq -r .cli.version "$RUNNER_TEMP/propel-version.json")" >> "$GITHUB_OUTPUT"
-        echo "engine-version=$(jq -r '.engine.version // ""' "$RUNNER_TEMP/propel-version.json")" >> "$GITHUB_OUTPUT"
+        echo "engine-version=$(jq -r '(.runtime // .engine).version // ""' "$RUNNER_TEMP/propel-version.json")" >> "$GITHUB_OUTPUT"
 
     - name: grant the runner user access
       if: inputs.grant-access == 'true' && steps.install.outputs.modules != ''

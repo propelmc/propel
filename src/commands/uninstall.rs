@@ -211,7 +211,11 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
     };
     let last = a.all || targets.len() == txn.state.modules.len();
     r.ui.header(&ctx.version);
-    if last && let Some(l) = old_vm::goes(ctx, &txn.state) {
+    // Without an answer the runtime stays.
+    if last
+        && (a.yes || r.can_ask())
+        && let Some(l) = old_vm::goes(ctx, &txn.state)
+    {
         r.ui.warning(&l);
     }
     // Asked before anything is removed.

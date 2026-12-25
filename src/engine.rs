@@ -487,6 +487,24 @@ mod tests {
         assert_eq!(t.runner.calls()[0].args, ["setup", "--json", "--ci"]);
     }
 
+    /// What isn't an answer isn't a yes: there is a VM only where the runtime says so.
+    #[test]
+    fn a_runtime_that_fails_has_no_vm() {
+        let t = TestEnv::new();
+        let ctx = t.ctx();
+        let e = Engine::new(&ctx, Path::new("/e/propel-engine"));
+        for (code, vm) in [
+            ("env_unsupported", Some(false)),
+            ("not_found", Some(true)),
+            ("internal", None),
+        ] {
+            t.runner.on_engine("vm", move |_| {
+                Output::failed(1, format!(r#"{{"error":{{"code":"{code}","message":"m"}}}}"#))
+            });
+            assert_eq!(e.in_vm().ok(), vm, "{code}");
+        }
+    }
+
     #[test]
     fn a_common_error_without_a_remedy_gets_the_contracts_line() {
         for (code, hint) in [

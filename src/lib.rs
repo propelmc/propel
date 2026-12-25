@@ -143,12 +143,11 @@ fn clap_error(ctx: &Ctx, e: &clap::Error, args: &[OsString], out: &Sink, err: &S
         }
         _ => {
             if args.iter().any(|a| a == "--json") {
-                let first = e.render().to_string();
-                let msg = first
-                    .lines()
-                    .next()
-                    .unwrap_or("invalid arguments")
-                    .trim_start_matches("error: ");
+                // Its first paragraph: the sentence, and beneath it the arguments that it is about.
+                let text = e.render().to_string();
+                let first = text.lines().map(str::trim).take_while(|l| !l.is_empty());
+                let msg = first.collect::<Vec<_>>().join(" ");
+                let msg = msg.trim_start_matches("error: ");
                 ui::print_error(
                     err,
                     Style { color: false },
@@ -181,7 +180,10 @@ mod tests {
         assert_eq!(o.code, 14);
         let v = o.err_json();
         assert_eq!(v["error"]["code"], "invalid_argument");
-        assert!(v["error"]["message"].as_str().unwrap().contains("required"));
+        assert_eq!(
+            v["error"]["message"],
+            "the following required arguments were not provided: <MODULE[@VERSION]>..."
+        );
         let o = t.run(&["config", "--idle-timeout"]);
         assert_eq!(o.code, 14);
         // Nothing to answer with isn't an empty answer.

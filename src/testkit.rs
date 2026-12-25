@@ -423,7 +423,9 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// The answer with `--json`: one object, on one line.
     pub fn json(&self) -> serde_json::Value {
+        assert_eq!(self.out.matches('\n').count(), 1, "{self:?}");
         serde_json::from_str(self.out.trim()).unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {self:?}"))
     }
 
