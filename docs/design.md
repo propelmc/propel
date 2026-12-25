@@ -68,11 +68,13 @@ socket) and work when it hangs.
 ## Removal
 
 `uninstall` removes the runtime before the modules (a refusal over running servers keeps
-everything) and only the runtime `propel` installed. A module's cache goes with it. `--all`
+everything) and only the runtime `propel` installed. A module's cache goes with it; what it keeps
+for the user that can't be made again (`box-saved/`) stays, and the output says so. `--all`
 removes what `propel` put in `<root>` (`installed.json`, `staging/`, the modules' caches,
-`bin/propel`, `bin/ppl`, `.lock` and, with no runtime left, the runtime's lock), and its
-directories only when that leaves them empty, so a shared `PROPEL_HOME` keeps other files
-(commands/uninstall.rs), and on Unix the PATH entries `install.sh` made (profiles.rs).
+`bin/propel`, `bin/ppl`, `.lock` and, with no runtime left, the runtime's lock, `box-recipes/`
+and a `box-saved/` with nothing saved in it), and its directories only when that leaves them
+empty, so a shared `PROPEL_HOME` keeps other files (commands/uninstall.rs), and on Unix the PATH
+entries `install.sh` made (profiles.rs).
 
 ## PATH
 

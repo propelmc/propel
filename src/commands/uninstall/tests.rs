@@ -205,6 +205,148 @@ fn all_removes_propel() {
     );
 }
 
+/// [`two_modules`] and Box, with these in its folder of saved servers.
+fn with_box(saved: &[&str]) -> TestEnv {
+    let t = two_modules();
+    let mut s = t.state();
+    t.installed_module(&mut s, "box", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    for name in saved {
+        std::fs::create_dir_all(t.root().path().join("box-saved").join(name)).unwrap();
+    }
+    t
+}
+
+#[test]
+fn saved_servers_stay_and_are_named() {
+    // `.old.lab`: Box was killed as it put a new `lab` in its place.
+    for saved in ["lab", ".old.lab"] {
+        for args in [&["uninstall", "box"][..], &["uninstall", "--all", "--yes"]] {
+            let t = with_box(&[saved, ".new.1"]);
+            let dir = t.root().path().join("box-saved");
+            let stay = format!(
+                "The servers saved with 'propel box snapshot' stay in {}",
+                dir.display()
+            );
+            let o = t.run(args);
+            assert_eq!(o.code, 0, "{o:?}");
+            assert!(
+                o.out
+                    .contains(&format!("{stay}. Delete that folder if you don't need them")),
+                "{o:?}"
+            );
+            assert!(dir.join(saved).exists());
+
+            let t = with_box(&[saved]);
+            let dir = t.root().path().join("box-saved");
+            let o = t.run(&[args, &["--json"]].concat());
+            assert_eq!(o.code, 0, "{o:?}");
+            let kept = &o.json()["kept"];
+            assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+            assert!(
+                kept[0]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("stay in {}", dir.display())),
+                "{kept}"
+            );
+        }
+    }
+    // Box was removed before: `--all` says it, another module doesn't.
+    let t = with_box(&["lab"]);
+    assert_eq!(t.run(&["uninstall", "box"]).code, 0);
+    let o = t.run(&["uninstall", "dev"]);
+    assert!(!format!("{o:?}").contains("box snapshot"), "{o:?}");
+    let o = t.run(&["uninstall", "--all", "--yes"]);
+    assert!(o.out.contains("box snapshot"), "{o:?}");
+}
+
+#[test]
+fn without_saved_servers_none_are_named() {
+    // Box's own files are no saved servers.
+    for saved in [&[][..], OWN_FILES] {
+        for args in [&["uninstall", "box"][..], &["uninstall", "--all", "--yes"]] {
+            let t = with_box(saved);
+            let o = t.run(&[args, &["--json"]].concat());
+            assert_eq!(o.json()["kept"], serde_json::json!([]), "{o:?}");
+        }
+    }
+    // What can't be read may be some.
+    let t = with_box(&[]);
+    std::fs::write(t.root().path().join("box-saved"), "").unwrap();
+    let o = t.run(&["uninstall", "box"]);
+    assert!(o.out.contains("box snapshot"), "{o:?}");
+}
+
+/// The recipes that [`with_box`]'s servers were started with, as Box notes them.
+fn noted(t: &TestEnv) -> std::path::PathBuf {
+    let dir = t.root().path().join("box-recipes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("box-paper-1.toml"), "").unwrap();
+    dir
+}
+
+const OWN_FILES: &[&str] = &[".lock", ".name.lab", ".box.1", ".new.1/server"];
+
+#[test]
+fn all_leaves_nothing_of_box() {
+    for own in [&[][..], OWN_FILES] {
+        let t = with_box(own);
+        noted(&t);
+        let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
+        assert_eq!(o.json()["kept"], serde_json::json!([]), "{o:?}");
+        let mut left = std::fs::read_dir(t.root().path()).into_iter().flatten();
+        assert!(left.next().is_none(), "{own:?}");
+    }
+    // The runtime went earlier.
+    let t = with_box(OWN_FILES);
+    let recipes = noted(&t);
+    for m in ["box", "dev", "host"] {
+        assert_eq!(t.run(&["uninstall", m, "--yes"]).code, 0);
+        assert!(recipes.exists(), "only --all");
+    }
+    assert!(t.state().engine.is_none());
+    assert_eq!(t.run(&["uninstall", "--all", "--yes"]).code, 0);
+    assert!(!recipes.exists() && !t.root().path().join("box-saved").exists());
+    // A saved server has a recipe of its own.
+    let t = with_box(&["lab", ".lock"]);
+    let recipes = noted(&t);
+    assert_eq!(t.run(&["uninstall", "--all", "--yes"]).code, 0);
+    let saved = t.root().path().join("box-saved");
+    assert!(!recipes.exists() && saved.join("lab").exists() && saved.join(".lock").exists());
+}
+
+#[test]
+fn a_server_that_was_saved_only_now_stays() {
+    let t = with_box(&["lab/server", ".old.arena/server", ".new.1"]);
+    let dir = t.root().path().join("box-saved");
+    super::remove_unused(&dir).unwrap();
+    assert!(dir.join("lab/server").exists() && dir.join(".old.arena/server").exists());
+    assert!(!dir.join(".new.1").exists());
+}
+
+#[test]
+fn what_box_needs_stays_while_boxes_may_run() {
+    let stays = |t: &TestEnv, args: &[&str]| {
+        let recipes = noted(t);
+        let o = t.run(args);
+        assert_eq!(o.code, 0, "{o:?}");
+        assert!(recipes.join("box-paper-1.toml").exists(), "{o:?}");
+        assert!(t.root().path().join("box-saved/.lock").exists(), "{o:?}");
+        assert!(!format!("{o:?}").contains("box-"), "{o:?}");
+    };
+    stays(&with_box(OWN_FILES), &["uninstall", "box"]);
+    // Someone else's runtime is there too.
+    let t = with_box(OWN_FILES);
+    write_exe(&t.path_dir().join("propel-engine"), "");
+    stays(&t, &["uninstall", "--all", "--yes"]);
+    // Propel's couldn't be stopped: its files are missing.
+    let t = with_box(OWN_FILES);
+    std::fs::remove_dir_all(t.root().engines()).unwrap();
+    std::fs::remove_dir_all(t.sysroot().join("usr/local/lib/propel")).unwrap();
+    stays(&t, &["uninstall", "--all", "--yes"]);
+}
+
 /// What modules and the runtime leave in the root goes too, and so the root itself.
 #[test]
 fn all_leaves_no_cache_and_no_lock() {
@@ -587,6 +729,15 @@ fn what_cant_be_removed_is_said_and_kept() {
     assert!(bin.join("propel").exists());
     // The runtime is forgotten anyway: the engine's uninstall ran.
     assert!(!t.root().installed_json().exists());
+
+    // What Box noted, and its own files where the saved servers were.
+    let t = with_box(&[".new.1/server"]);
+    let dirs = [noted(&t), t.root().path().join("box-saved/.new.1")];
+    dirs.iter().for_each(|d| mode(d, 0o555));
+    let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
+    dirs.iter().for_each(|d| mode(d, 0o755));
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(o.json()["kept"].as_array().unwrap().len(), 2, "{o:?}");
 
     let t = two_modules();
     write_exe(&t.root().bin().join("propel"), "");

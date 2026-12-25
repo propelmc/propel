@@ -173,7 +173,7 @@ pub struct UninstallArgs {
     /// The module to remove
     #[arg(value_name = "MODULE", required_unless_present = "all")]
     pub module: Option<String>,
-    /// Remove every module, the runtime with its snapshots and the worlds in its volumes, and propel itself
+    /// Remove every module, the runtime with its snapshots and the worlds in its volumes, and propel itself. Servers saved with 'propel box snapshot' stay
     #[arg(long)]
     pub all: bool,
     /// Remove the runtime even while Propel servers are running (they are stopped)
