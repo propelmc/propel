@@ -22,6 +22,7 @@ pub mod old_vm;
 pub mod paths;
 pub mod process;
 pub mod profiles;
+pub mod servers;
 pub mod solver;
 pub mod state;
 #[cfg(any(test, feature = "testkit"))]
@@ -107,6 +108,9 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
         Some(Cmd::Uninstall(a)) => commands::uninstall::run(&mut r, a),
         Some(Cmd::Config(a)) => commands::config::run(&mut r, a, &state),
         Some(Cmd::Doctor) => commands::doctor::run(&mut r, &state),
+        Some(Cmd::Status) => commands::status::run(&mut r, &state),
+        Some(Cmd::Stop(a)) => commands::stop::run(&mut r, a, &state),
+        Some(Cmd::Prune(a)) => commands::prune::run(&mut r, a, &state),
         Some(Cmd::Version) => commands::version::run(&mut r, &state),
     };
     match result {

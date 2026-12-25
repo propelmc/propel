@@ -902,4 +902,88 @@ impl TestEnv {
         );
         s.modules.insert(name.to_owned(), m);
     }
+
+    /// A runtime 0.4.0 with Dev and Box installed, awake with `servers` and `snapshots` in it, as `ls` and
+    /// `snapshots ls` print them.
+    pub fn awake(&self, servers: serde_json::Value, snapshots: serde_json::Value) {
+        let mut s = installed(Some("0.4.0"), &["box", "dev"]);
+        s.engine = Some(self.managed_engine("0.4.0"));
+        self.save_state(&s);
+        self.runner.on_engine("connect", |_| {
+            Output::ok(
+                r#"{"api":1,"running":true,"endpoint":"unix:/r/propel.sock","engine":{"version":"0.4.0","build_id":"b"}}"#,
+            )
+        });
+        self.runner
+            .on_engine("ls", move |_| Output::ok(servers.to_string()));
+        self.runner.on_engine("kill", |_| Output::ok("[]"));
+        self.runner.on_engine("snapshots", move |c| {
+            Output::ok(match engine_args(c)[1].as_str() {
+                "ls" => snapshots.to_string(),
+                "rm" => r#"{"removed":"x","freed_bytes":1048576}"#.to_owned(),
+                _ => r#"{"removed":[],"freed_bytes":0,"details":[]}"#.to_owned(),
+            })
+        });
+    }
+
+    /// That runtime, asleep.
+    pub fn asleep(&self) {
+        self.awake(serde_json::json!([]), serde_json::json!([]));
+        self.runner.on_engine("connect", |_| {
+            Output::ok(
+                r#"{"api":1,"running":false,"endpoint":"unix:/r/propel.sock","engine":{"version":"0.4.0","build_id":"b"}}"#,
+            )
+        });
+    }
+
+    /// That runtime, answering nothing until its time is out.
+    pub fn hanging(&self) {
+        self.awake(serde_json::json!([]), serde_json::json!([]));
+        self.runner.on_engine("connect", |c| {
+            assert!(c.timeout.is_some(), "waits for a runtime that hangs");
+            Output {
+                timed_out: true,
+                ..Output::default()
+            }
+        });
+    }
+}
+
+/// A server of each kind, and the snapshots they run from: a box `lab`, a `propel dev` session, and `nightly`
+/// of another program, `ci`.
+pub fn three_servers() -> (serde_json::Value, serde_json::Value) {
+    let port = |guest: u16, host: &str| serde_json::json!({ "guest": guest, "host": host });
+    let server = |id: &str, name: &str, snapshot: &str, address: &str| {
+        serde_json::json!({
+            "id": id, "name": name, "snapshot": snapshot, "state": "ready", "slot": 1,
+            "ports": [port(25565, address)], "created_at": "2026-12-17T15:00:00.123Z",
+        })
+    };
+    let snapshot = |id: &str, name: Option<&str>, memory: u64, ports: serde_json::Value| {
+        serde_json::json!({
+            "id": id, "name": name, "fingerprint": { "memory_mib": memory }, "guest": { "ports": ports },
+            "bytes": 700_u64 << 20,
+        })
+    };
+    let mut lab = server("ins_1", "lab", "snp_box", "127.0.0.1:25600");
+    lab["snapshot_name"] = "box-paper-1.21.11".into();
+    let mut nightly = server("ins_3", "nightly", "snp_ci", "127.0.0.1:25620");
+    nightly["owner"] = "ci".into();
+    (
+        serde_json::json!([
+            lab,
+            server("ins_2", "dev-0123456789ab", "snp_dev", "127.0.0.1:25610"),
+            nightly,
+        ]),
+        serde_json::json!([
+            snapshot("snp_box", Some("box-paper-1.21.11"), 2048, serde_json::json!([])),
+            snapshot(
+                "snp_dev",
+                None,
+                1536,
+                serde_json::json!([port(25565, ""), port(7173, "")])
+            ),
+            snapshot("snp_ci", Some("nightly"), 1024, serde_json::json!([])),
+        ]),
+    )
 }

@@ -39,7 +39,7 @@ machine (platform, environment, root, release server, key, process runner, promp
 
 - `cli.rs` (clap tree, help and the bare overview), `dispatch.rs` (modules: resolution, handoff,
   `exec`), `engine.rs` (the engine's machine CLI as a subprocess, its errors in `propel` terms),
-  `commands/` (the built-ins), `manifest.rs` (release manifests, signatures, downloads),
+  `servers.rs` (what runs in the engine, and whose it is), `commands/` (the built-ins), `manifest.rs` (release manifests, signatures, downloads),
   `solver.rs` (the one shared engine), `state.rs` (`installed.json`), `archive.rs` (safe
   extraction), `profiles.rs` (the PATH entries `install.sh` makes for new shells), `ui.rs` (the
   look shared with `propel-dev`), `paths.rs`, `fsx.rs`, `http.rs`, `process.rs`, `error.rs`.
@@ -74,6 +74,8 @@ Each is a rule whose violation is a bug; the named module's docs and tests hold 
   Windows the engine is told it (`PROPEL_HOME`), as modules are.
 - **Modules get exactly the handoff environment** (`dispatch.rs::HANDOFF_VARS`): set from this run
   or removed, never inherited.
+- **Looking never wakes the runtime** (`servers.rs::find`), and `stop --all` and `prune` touch only what
+  Propel's modules made: another program's servers and snapshots stay.
 - **Every error is an `Error` with a stable code** (`error.rs`); the exit code comes from the code,
   by the table in `docs/module-contract.md`, which a new code enters first.
 - **Stdout is the answer** (`ui.rs`): progress, hints, warnings and errors go to stderr; with

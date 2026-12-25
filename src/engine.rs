@@ -1,6 +1,7 @@
 //! A client of `propel-engine`'s stable machine CLI (`docs/api-v1.md` "Machine CLI"):
 //! `connect --json [--no-start]`, `setup --json [--ci]`, `uninstall [--force] [--purge] --json`,
-//! `doctor --json`, `version --json` and `vm config --json`. Each runs to completion through the
+//! `doctor --json`, `version --json` and `vm config --json`, and of `ls`, `kill` and `snapshots`, whose
+//! `--json` is what its HTTP API answers (servers.rs). Each runs to completion through the
 //! [`Runner`](crate::process::Runner): the result is one JSON object on stdout, progress lines
 //! on stderr (streamed to the caller), a failure the engine's error body on stderr.
 //!
@@ -21,6 +22,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// `connect --json`'s answer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -66,7 +68,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("propel-engine uninstall", "propel uninstall --all"),
     ("propel-engine doctor", "propel doctor"),
     ("propel-engine version", "propel version"),
-    ("propel-engine kill", "stop your running Propel servers"),
+    ("propel-engine kill", "propel stop --all"),
+    ("propel-engine ls", "propel status"),
+    ("propel-engine snapshots ls", "propel status"),
+    ("propel-engine snapshots prune", "propel prune"),
     ("propel vm config", "propel config"),
     ("propel vm", "propel doctor"),
     ("propel setup", "propel update runtime"),
@@ -144,6 +149,7 @@ pub struct Engine<'a> {
     sudo: bool,
     host: Option<String>,
     verbose: bool,
+    limit: Option<Duration>,
 }
 
 impl<'a> Engine<'a> {
@@ -154,6 +160,7 @@ impl<'a> Engine<'a> {
             sudo: false,
             host: None,
             verbose: false,
+            limit: None,
         }
     }
 
@@ -166,6 +173,13 @@ impl<'a> Engine<'a> {
     /// The daemon `--host` names (`PROPEL_HOST` for the engine).
     pub fn host(mut self, host: Option<&str>) -> Engine<'a> {
         self.host = host.map(str::to_owned);
+        self
+    }
+
+    /// Ends a command that takes longer than `limit`, as one of a daemon that hangs. By itself the
+    /// engine waits minutes for it.
+    pub fn within(mut self, limit: Duration) -> Engine<'a> {
+        self.limit = Some(limit);
         self
     }
 
@@ -192,12 +206,14 @@ impl<'a> Engine<'a> {
         if let Some(h) = &self.host {
             c = c.env("PROPEL_HOST", Some(h.into()));
         }
+        c.timeout = self.limit;
         Ok(c)
     }
 
     fn run(&self, args: &[&str], progress: &mut dyn FnMut(&str)) -> Result<Output> {
         let c = self.cmd(args)?;
-        self.ctx
+        let o = self
+            .ctx
             .runner
             .run(&c, &mut |l| {
                 if !is_error_line(l) {
@@ -210,7 +226,13 @@ impl<'a> Engine<'a> {
                     self.path.display()
                 ))
                 .with_hint("Reinstall it: 'propel update runtime'")
-            })
+            })?;
+        if o.timed_out {
+            return Err(
+                Error::new(code::DAEMON_UNREACHABLE, "the Propel runtime doesn't answer").with_hint(DOCTOR),
+            );
+        }
+        Ok(o)
     }
 
     /// Runs `args` and returns its JSON result, or the relayed error.
@@ -227,7 +249,8 @@ impl<'a> Engine<'a> {
         })
     }
 
-    fn typed<T: serde::de::DeserializeOwned>(
+    /// [`Engine::call`], read as a `T`.
+    pub fn typed<T: serde::de::DeserializeOwned>(
         &self,
         args: &[&str],
         progress: &mut dyn FnMut(&str),
@@ -239,6 +262,11 @@ impl<'a> Engine<'a> {
                 args.join(" ")
             ))
         })
+    }
+
+    /// Starts the daemon if it sleeps.
+    pub fn connect(&self) -> Result<Connect> {
+        self.typed(&["connect", "--json"], &mut |_| {})
     }
 
     pub fn connect_no_start(&self) -> Result<Connect> {
@@ -380,7 +408,7 @@ mod tests {
             translate(
                 "propel runs 2 instances; let them finish or `propel-engine kill --all`, then this again"
             ),
-            "propel runs 2 instances; let them finish or `stop your running Propel servers`, then this again"
+            "propel runs 2 instances; let them finish or `propel stop --all`, then this again"
         );
         assert_eq!(
             translate("nothing set up (`propel-engine setup` first)"),

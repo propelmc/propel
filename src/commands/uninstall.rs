@@ -86,7 +86,7 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
         sp.finish();
         res.map_err(|e| match e.code.as_str() {
             code::IN_USE => Error::new(&e.code, "Propel servers are still running")
-                .with_hint("Stop them first, or run this again with --force to stop them")
+                .with_hint("'propel status' shows them. Stop them, or run this again with --force")
                 .with_details(*e.details),
             code::DAEMON_UNREACHABLE => Error::new(
                 &e.code,

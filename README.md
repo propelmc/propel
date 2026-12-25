@@ -46,6 +46,9 @@ links out again (and the fish `fish_user_paths` entry earlier installers made).
 propel install dev|box    # install a module (and the shared runtime it needs)
 propel dev                # live plugin development loop (see `propel dev --help`)
 propel run …              # short for `propel box run …`: run a disposable server
+propel status             # every server that runs, whoever started it, its memory, and the snapshots on the disk
+propel stop my-server     # stop one of them (`--all`: every one of `propel box` and `propel dev`)
+propel prune              # remove snapshots that can't be used any more (`--all`: every one that no server uses)
 propel update [--check]   # update modules, the runtime, and `propel` itself
 propel config             # show Propel's home and runtime (on Windows also: set when an unused Propel sleeps)
 propel doctor             # diagnose setup issues across platform, runtime, and modules

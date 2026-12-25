@@ -57,6 +57,9 @@ pub const BUILTINS: &[&str] = &[
     "config",
     "doctor",
     "version",
+    "status",
+    "stop",
+    "prune",
     "help",
     RUN,
 ];

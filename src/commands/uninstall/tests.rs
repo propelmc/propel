@@ -340,7 +340,12 @@ fn running_servers_block_removal() {
     let o = t.run(&["uninstall", "--all", "--yes"]);
     assert_eq!(o.code, 13, "{o:?}");
     assert!(o.err.contains("Propel servers are still running"), "{}", o.err);
-    assert!(o.err.contains("--force"));
+    assert!(
+        o.err
+            .contains("'propel status' shows them. Stop them, or run this again with --force"),
+        "{}",
+        o.err
+    );
     assert!(t.state().engine.is_some(), "the runtime is kept");
     assert_eq!(
         t.state().modules.len(),

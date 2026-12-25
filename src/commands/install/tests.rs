@@ -654,7 +654,7 @@ fn restart_pending_is_a_warning() {
     assert_eq!(o.code, 0);
     assert!(
         o.err
-            .contains("⚠  Propel's service switches to the new runtime once its running servers stop"),
+            .contains("⚠  Propel's service switches to the new runtime once its servers stop: 'propel status' shows them"),
         "{}",
         o.err
     );
