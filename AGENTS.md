@@ -106,6 +106,16 @@ This repository and its full history are public. Tracked files and commits must 
 types as in `scripts/check-commit-msg.sh`, which the commit-msg hook and CI's `pr-title` job (a PR
 title is its squash commit) run.
 
+**The subject says literally what the commit changes**, and so does a PR's title: a verb first (add,
+remove, fix, rename, reduce), then the command, setting or part that changed, in at most 72
+characters. Someone who doesn't know the reason must still see what was done. The problem behind it,
+what users notice and what was measured go into the body.
+
+| Not | But |
+|---|---|
+| `fix(uninstall): --all leaves no module cache and no runtime lock behind` | `fix(uninstall): delete the module cache and runtime lock with --all` |
+| `feat!: one contract for every module, and propel keeps it` | `feat!: add the module contract and start exit codes at 10` |
+
 ## Testing Standards
 
 **Aim for 100% coverage on every new module.** Before claiming completion, walk every public
