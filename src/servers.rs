@@ -5,10 +5,10 @@
 //! to the address that it gave, so nothing starts or replaces a daemon in between either.
 //!
 //! **Whose is it?** A server says so itself (`owner`: the module's name). Without that it goes by names:
-//! `box-…` is the snapshot of a box, `dev-` and 12 hex digits is the server of a `propel dev` session and
-//! `dev-l1-…` a snapshot of one. Propel Dev's other snapshots have no name, but the port that its companion
-//! plugin listens on ([`COMPANION_PORT`]), which it lets nobody else use. What is nobody's of these is
-//! another program's, for whom Propel is only the runtime.
+//! `box-…` is the snapshot of a box, `dev-` and 12 hex digits is the server of a `propel dev` session, and
+//! `dev-` and 16 hex digits, or `dev-l1-…`, a snapshot of one. Up to Propel Dev 0.2.1 only the latter had a
+//! name. The others have the port that its companion plugin listens on ([`COMPANION_PORT`]), which it lets
+//! nobody else use. What is nobody's of these is another program's, for whom Propel is only the runtime.
 //!
 //! **A snapshot is a module's only if that module can make it again** ([`Snapshot::owner`]), as `prune` goes
 //! by it. One that somebody took of a server they played on, or that holds a sleeping server's memory, isn't,
@@ -211,7 +211,8 @@ pub fn loss(v: &[Server]) -> Option<String> {
     Some(format!("What changed in {whose} since the last reload is lost."))
 }
 
-/// The session in a server's name: `dev-` and 12 hex digits of the project's path, and then maybe `-next`.
+/// The session in a server's name: `dev-` and 12 hex digits of the project's path, and then maybe the project's
+/// name and `-next`.
 fn session(name: &str) -> Option<&str> {
     let id = name.strip_prefix("dev-")?.split('-').next()?;
     (id.len() == 12 && is_hex(id)).then_some(id)
@@ -221,19 +222,23 @@ fn is_hex(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The start of a digest, as Propel Dev has it in its snapshots' names.
+fn is_digest(s: &str) -> bool {
+    s.len() == 16 && is_hex(s)
+}
+
 fn owner_by_name(snapshot: &str) -> Option<&'static str> {
     if snapshot.starts_with("box-") {
-        Some(BOX)
-    } else {
-        snapshot.starts_with("dev-l1-").then_some(DEV)
+        return Some(BOX);
     }
+    let of_dev = |rest: &str| rest.starts_with("l1-") || is_digest(rest);
+    snapshot.strip_prefix("dev-").is_some_and(of_dev).then_some(DEV)
 }
 
 /// A checkpoint that `propel dev` took itself: 16 hex digits and nothing after them. The runtime names one
 /// that a person takes of a dev server `dev-l1-…-snap-1`.
 fn is_dev_layer(name: &str) -> bool {
-    let hash = name.strip_prefix("dev-l1-");
-    hash.is_some_and(|h| h.len() == 16 && is_hex(h))
+    name.strip_prefix("dev-l1-").is_some_and(is_digest)
 }
 
 /// A snapshot, as the runtime's API describes it.

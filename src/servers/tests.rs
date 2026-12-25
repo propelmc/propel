@@ -12,7 +12,8 @@ fn a_servers_owner() {
         of(json!({ "owner": "ci", "name": "dev-0123456789ab" })),
         Some("ci".into())
     );
-    for name in ["dev-0123456789ab", "dev-0123456789ab-next"] {
+    for end in ["", "-next", "-shop", "-shop-next"] {
+        let name = format!("dev-0123456789ab{end}");
         assert_eq!(of(json!({ "name": name })), Some("dev".into()));
     }
     // A person's name for one.
@@ -37,7 +38,18 @@ fn a_snapshots_owner() {
     };
     let companion = json!({ "ports": [{ "guest": 7173 }] });
     assert_eq!(of(json!({ "name": "box-paper" })), Some("box"));
-    assert_eq!(of(json!({ "name": "dev-l1-abc" })), Some("dev"));
+    for name in ["dev-l1-abc", "dev-0123456789abcdef"] {
+        assert_eq!(of(json!({ "name": name })), Some("dev"), "{name}");
+    }
+    // A person's name for one.
+    for name in [
+        "dev-nightly",
+        "dev-0123456789ab",
+        "dev-0123456789abcdefg",
+        "dev-0123456789abcdef-snap-1",
+    ] {
+        assert_eq!(of(json!({ "name": name })), None, "{name}");
+    }
     assert_eq!(of(json!({ "name": null, "guest": companion })), Some("dev"));
     assert_eq!(of(json!({ "name": "mine", "guest": companion })), None);
     assert_eq!(of(json!({ "id": "snp_1" })), None);
@@ -59,6 +71,7 @@ fn a_snapshot_that_cannot_be_made_again_is_nobodys() {
     // A person took these of a server, by the names that the runtime gives them.
     assert_eq!(taken(Some("box-paper-1.21.11-snap-1"), "checkpoint"), None);
     assert_eq!(taken(Some(&format!("{layer}-snap-1")), "checkpoint"), None);
+    assert_eq!(taken(Some("dev-0123456789abcdef-snap-1"), "checkpoint"), None);
     assert_eq!(taken(None, "checkpoint"), None);
     // What a sleeping server had in memory.
     assert_eq!(taken(None, "hibernate"), None);
