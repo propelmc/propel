@@ -1,0 +1,30 @@
+# When somebody publishes a release, `v0` (the major version's tag) moves to it, for
+# `uses: propelmc/propel@v0`. scripts/move-major-tag.sh decides: no draft, no pre-release, never back
+# to an older version. The run's files are those of the release's own tag.
+name: major-tag
+
+on:
+  release:
+    # `released` is also a pre-release that becomes a release.
+    types: [published, released]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: major-tag
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release list --limit 1000 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          scripts/move-major-tag.sh "$TAG" < "$RUNNER_TEMP/releases.json"
