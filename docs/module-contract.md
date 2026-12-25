@@ -151,10 +151,20 @@ sees.
 
    | File | Writer | What others may read in it |
    |---|---|---|
-   | `.propel/session.json` | `propel dev` | `server`: the id of the server that the plugin runs on, or none. `working`: another is being made. `crashed`: there is none because it stopped by itself |
+   | `.propel/session.json` | `propel dev` | What runs of the project, see below |
    | `.propel/session.lock` | `propel dev` | Nothing in it: whether it is locked, see below |
    | `.propel/dev-world/`, in native mode `.propel/native/dev-world/` | `propel dev` | `NAME/`: the world, with its nether, end and players. `@plugins/PLUGIN/`: a plugin's data |
    | `build/propel/metadata.json` | `propel dev`'s Gradle plugin | `jarPath`: the built plugin, relative to the project. `pluginName`, `version` |
+
+   In `session.json`, a key that has no value is left out, and a reader accepts keys that it doesn't know:
+
+   | Key | |
+   |---|---|
+   | `working` | `true`: wait, as the rest may still change |
+   | `server` | The id of the server that the plugin runs on. Left out: there is none |
+   | `problem` | Why the last save is on no server: `code`, `message` and `lines`. Left out: it is on one |
+   | `code_from` | When the build began that runs there, in milliseconds since 1970 |
+   | `port` | Connect to it on loopback and wait for one byte: then the session has looked for new saves, so read the file again. Without that, `server` may still have the code from before the last save |
 
    `session.json` counts only while `session.lock` is locked. A session holds that lock until it ends, and one
    that was killed leaves `session.json` behind. It is a record lock on the whole file: on Linux and macOS
