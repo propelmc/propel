@@ -27,7 +27,8 @@ fn targets() {
     let s = installed(None, &["dev"]);
     assert_eq!(parse_target(None, &s).unwrap(), Target::All);
     assert_eq!(parse_target(Some("cli"), &s).unwrap(), Target::Cli);
-    assert_eq!(parse_target(Some("engine"), &s).unwrap(), Target::Engine);
+    assert_eq!(parse_target(Some("runtime"), &s).unwrap(), Target::Engine);
+    assert!(parse_target(Some("engine"), &s).is_err());
     assert_eq!(
         parse_target(Some("dev"), &s).unwrap(),
         Target::Module("dev".into())
@@ -75,16 +76,11 @@ fn checks_without_changing_anything() {
     let o = t.run(&["update", "--check"]);
     assert_eq!(o.code, 0, "{o:?}");
     // The header first, then the check's progress.
-    assert!(
-        o.out
-            .starts_with("\n  ✈  Propel v0.1.0\n\n  Checking for updates…\n"),
-        "{}",
-        o.out
-    );
+    assert!(o.err.starts_with("\n  Checking for updates…\n"), "{}", o.err);
     assert!(o.out.contains("Propel Dev"), "{}", o.out);
     assert!(o.out.contains("0.1.0 → 0.2.0"), "{}", o.out);
     assert!(o.out.contains("0.2.0 → 0.3.0"), "{}", o.out);
-    assert!(o.out.contains("Run 'propel update' to install them"));
+    assert!(o.err.contains("Run 'propel update' to install them"));
     assert_eq!(std::fs::read(t.root().installed_json()).unwrap(), before);
     assert!(t.runner.calls().is_empty());
 
@@ -94,17 +90,40 @@ fn checks_without_changing_anything() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["component"], "dev");
     assert_eq!(rows[0]["available"], true);
-    assert_eq!(rows[1]["component"], "engine");
+    assert_eq!(rows[1]["component"], "runtime");
     assert_eq!(rows[1]["latest"], "0.3.0");
     assert_eq!(rows[2]["component"], "cli");
     assert_eq!(rows[2]["latest"], "0.2.0");
 
-    let v = t.run(&["update", "engine", "--check", "--json"]).json();
+    let v = t.run(&["update", "runtime", "--check", "--json"]).json();
     assert_eq!(v["updates"].as_array().unwrap().len(), 1);
     let v = t.run(&["update", "cli", "--check", "--json"]).json();
     assert_eq!(v["updates"][0]["component"], "cli");
     let v = t.run(&["update", "dev", "--check", "--json"]).json();
     assert_eq!(v["updates"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn newer_than_the_latest_release_is_not_up_to_date() {
+    let t = current();
+    let mut s = t.state();
+    s.engine = Some(t.managed_engine("0.3.0"));
+    t.save_state(&s);
+    t.system_engine("0.3.0");
+    t.publish_module("dev", "0.0.9", 1, "0.1.0", true);
+    t.publish_cli("0.0.9", true);
+    for args in [&["update", "--check"][..], &["update"]] {
+        let o = t.run(args);
+        assert_eq!(o.code, 0, "{o:?}");
+        for line in [
+            "✓  Propel Dev 0.1.0 is newer than the latest release (0.0.9)",
+            "✓  Propel runtime 0.3.0 is newer than the latest release (0.2.0)",
+            "✓  propel 0.1.0 is newer than the latest release (0.0.9)",
+        ] {
+            assert!(o.out.contains(line), "{args:?}: {}", o.out);
+        }
+        assert!(!o.out.contains("up to date"), "{}", o.out);
+    }
 }
 
 #[test]
@@ -122,7 +141,7 @@ fn check_reports_errors_and_unusable_engines() {
         "{}",
         o.out
     );
-    assert!(!o.out.contains("Run 'propel update'"));
+    assert!(!o.err.contains("Run 'propel update'"));
     let v = t.run(&["update", "--check", "--json"]).json();
     assert_eq!(v["updates"][0]["latest"], serde_json::Value::Null);
     assert!(v["updates"][0]["error"].as_str().unwrap().contains("500"));
@@ -132,7 +151,7 @@ fn check_reports_errors_and_unusable_engines() {
     assert_eq!(row["available"], true);
     let row = check_row("cli", Some("x"), Ok(Some("0.1.0".into())));
     assert_eq!(row["available"], false);
-    let row = check_row("engine", None, Ok(None));
+    let row = check_row("runtime", None, Ok(None));
     assert_eq!(
         (row["available"].as_bool(), row["latest"].is_null()),
         (Some(false), true)
@@ -148,7 +167,7 @@ fn check_reports_errors_and_unusable_engines() {
     t.save_state(&s);
     let v = t.run(&["update", "--check", "--json"]).json();
     let engine = &v["updates"][1];
-    assert_eq!(engine["component"], "engine");
+    assert_eq!(engine["component"], "runtime");
     assert_eq!(
         (engine["available"].as_bool(), engine["latest"].is_null()),
         (Some(false), true)
@@ -160,7 +179,7 @@ fn check_reports_errors_and_unusable_engines() {
         "{}",
         o.out
     );
-    assert!(!o.out.contains("Run 'propel update'"), "{}", o.out);
+    assert!(!o.err.contains("Run 'propel update'"), "{}", o.err);
 }
 
 #[test]
@@ -173,8 +192,8 @@ fn check_with_nothing_installed_has_no_runtime_row() {
     assert_eq!(rows.len(), 1, "{v}");
     assert_eq!(rows[0]["component"], "cli");
     // Asked for by name, it is there.
-    let v = t.run(&["update", "engine", "--check", "--json"]).json();
-    assert_eq!(v["updates"][0]["component"], "engine");
+    let v = t.run(&["update", "runtime", "--check", "--json"]).json();
+    assert_eq!(v["updates"][0]["component"], "runtime");
     assert_eq!(v["updates"][0]["available"], true);
 }
 
@@ -224,13 +243,13 @@ fn updates_box() {
 fn updates_the_engine_to_the_newest_accepted() {
     let t = current();
     t.publish_engine("0.3.0", 1, true);
-    let o = t.run(&["update", "engine", "--yes"]);
+    let o = t.run(&["update", "runtime", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(
-        o.out
+        o.err
             .contains("⚠  Propel runtime 0.2.0 → 0.3.0: cached servers may be rebuilt"),
         "{}",
-        o.out
+        o.err
     );
     let e = t.state().engine.unwrap();
     assert_eq!(
@@ -239,11 +258,11 @@ fn updates_the_engine_to_the_newest_accepted() {
     );
     assert!(t.runner.engine_calls().contains(&"sudo setup --json".to_owned()));
 
-    // Up to date: nothing downloaded, but `propel update engine` sets the host up again (the
+    // Up to date: nothing downloaded, but `propel update runtime` sets the host up again (the
     // engine's "not set up" remedies send people here).
     let before = t.runner.calls().len();
     let downloads = t.server.requests().len();
-    let o = t.run(&["update", "engine", "--yes"]);
+    let o = t.run(&["update", "runtime", "--yes"]);
     assert!(o.out.contains("Propel runtime 0.3.0 is up to date"), "{o:?}");
     assert!(
         t.runner.calls()[before..]
@@ -273,14 +292,14 @@ fn what_an_update_on_macos_says_of_setup() {
     // The first one without the VM downloads anew what is in there.
     for (version, downloads) in [("0.3.0", false), ("0.4.0", true), ("0.5.0", false)] {
         t.publish_engine(version, 1, true);
-        let o = t.run(&["update", "engine", "--yes"]);
+        let o = t.run(&["update", "runtime", "--yes"]);
         assert_eq!(o.code, 0, "{o:?}");
-        assert!(o.out.contains("Setting up the Propel runtime"), "{}", o.out);
+        assert!(o.err.contains("Setting up the Propel runtime"), "{}", o.err);
         assert_eq!(
-            o.out.contains("(the first time downloads about 200 MB)"),
+            o.err.contains("(the first time downloads about 200 MB)"),
             downloads,
             "{version}: {}",
-            o.out
+            o.err
         );
     }
 }
@@ -293,22 +312,22 @@ fn an_update_on_macos_says_that_the_earlier_vm_is_still_there() {
     let says = "The Linux VM of earlier versions is still in ";
     let o = t.run(&["update", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(!o.out.contains(says), "0.2.0 runs in it: {}", o.out);
+    assert!(!o.err.contains(says), "0.2.0 runs in it: {}", o.err);
     t.publish_engine("0.4.0", 1, true);
     for args in [
         &["update", "--yes"][..],
         // Nothing to update any more, and nothing set up.
         &["update", "--yes"],
-        &["update", "engine", "--yes"],
+        &["update", "runtime", "--yes"],
         &["install", "dev", "--yes"],
     ] {
         let o = t.run(args);
         assert_eq!(o.code, 0, "{o:?}");
-        assert_eq!(o.out.matches(says).count(), 1, "{args:?}: {}", o.out);
+        assert_eq!(o.err.matches(says).count(), 1, "{args:?}: {}", o.err);
     }
-    assert!(!t.run(&["update", "cli"]).out.contains(says));
+    assert!(!t.run(&["update", "cli"]).err.contains(says));
     std::fs::remove_dir_all(t.root().lima()).unwrap();
-    assert!(!t.run(&["update", "--yes"]).out.contains(says));
+    assert!(!t.run(&["update", "--yes"]).err.contains(says));
 }
 
 #[test]
@@ -319,7 +338,7 @@ fn update_engine_repairs_setup() {
             .join("etc/systemd/system/sockets.target.wants/propel.socket"),
     )
     .unwrap();
-    let o = t.run(&["update", "engine", "--yes"]);
+    let o = t.run(&["update", "runtime", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(t.runner.engine_calls().contains(&"sudo setup --json".to_owned()));
 }
@@ -331,7 +350,7 @@ fn a_failed_engine_update_rolls_back() {
     t.runner.on_engine("setup", |_| {
         Output::failed(1, r#"{"error":{"code":"internal","message":"boom"}}"#)
     });
-    let o = t.run(&["update", "engine", "--yes"]);
+    let o = t.run(&["update", "runtime", "--yes"]);
     assert_eq!(o.code, 1, "{o:?}");
     assert!(o.err.contains("rolled back: 0.2.0 stays active"), "{}", o.err);
     assert_eq!(t.state().engine.unwrap().active, "0.2.0");
@@ -359,9 +378,9 @@ fn a_failed_engine_update_rolls_back() {
         .count();
     assert_eq!(validations, 1);
     assert!(
-        o.out.contains("Couldn't set Propel runtime 0.2.0 up again"),
+        o.err.contains("Couldn't set Propel runtime 0.2.0 up again"),
         "{}",
-        o.out
+        o.err
     );
 }
 
@@ -381,7 +400,7 @@ fn bare_update_with_nothing_installed() {
 fn engine_override_skips_the_engine() {
     let mut t = current();
     t.env.set("PROPEL_ENGINE", "/opt/propel-engine");
-    let v = t.run(&["update", "engine", "--json"]).json();
+    let v = t.run(&["update", "runtime", "--json"]).json();
     assert_eq!(v["engine"]["override"], "/opt/propel-engine");
 }
 
@@ -416,7 +435,7 @@ fn self_update_needs_the_installer_layout() {
     let t = current();
     t.publish_cli("0.2.0", true);
     let o = t.run(&["update", "cli"]);
-    assert_eq!(o.code, 8);
+    assert_eq!(o.code, 13);
     assert!(
         o.err.contains("wasn't installed by Propel's installer"),
         "{}",
@@ -436,7 +455,7 @@ fn self_update_leaves_a_linked_propel_alone() {
     std::fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(&real, bin.join("propel")).unwrap();
     let o = t.run(&["update", "cli"]);
-    assert_eq!(o.code, 8, "{o:?}");
+    assert_eq!(o.code, 13, "{o:?}");
     assert!(o.err.contains("is a link to"), "{}", o.err);
     assert_eq!(std::fs::read_to_string(&real).unwrap(), "old");
     let new = t.dir.path().join("new");
@@ -457,7 +476,7 @@ fn self_update_refuses_a_corrupt_binary() {
     );
     write_exe(&t.root().bin().join("propel"), "old");
     let o = t.run(&["update", "cli"]);
-    assert_eq!(o.code, 10);
+    assert_eq!(o.code, 11);
     assert_eq!(
         std::fs::read_to_string(t.root().bin().join("propel")).unwrap(),
         "old"
@@ -527,7 +546,7 @@ fn windows_binaries_are_renamed_aside() {
 fn bad_targets_and_versions() {
     let t = current();
     let o = t.run(&["update", "host"]);
-    assert_eq!(o.code, 5);
+    assert_eq!(o.code, 14);
     let mut t = current();
     t.version = "not-semver".into();
     let o = t.run(&["update", "cli"]);

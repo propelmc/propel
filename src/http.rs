@@ -80,6 +80,11 @@ fn proxy_from(env: &Env) -> Option<ureq::Proxy> {
     b.build().ok()
 }
 
+/// `url` couldn't be fetched, which may be over when it is tried again.
+fn failed(url: &str, why: impl std::fmt::Display) -> Error {
+    Error::download(url, format!("couldn't download {url}: {why}")).with_hint("Try again. Is the network up?")
+}
+
 impl Http {
     /// Direct (no proxy), redirects to `http` allowed: tests against a local server.
     pub fn new(version: &str) -> Http {
@@ -117,19 +122,12 @@ impl Http {
     }
 
     fn open(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>> {
-        let r = self
-            .agent
-            .get(url)
-            .call()
-            .map_err(|e| Error::download(url, format!("couldn't download {url}: {e}")))?;
+        let r = self.agent.get(url).call().map_err(|e| failed(url, e))?;
         let status = r.status().as_u16();
         match status {
             200..=299 => Ok(r),
-            404 => Err(Error::download(url, format!("{url} was not found (HTTP 404)"))),
-            _ => Err(Error::download(
-                url,
-                format!("couldn't download {url}: HTTP {status}"),
-            )),
+            404 => Err(Error::no_download(url)),
+            _ => Err(failed(url, format!("HTTP {status}"))),
         }
     }
 
@@ -140,7 +138,7 @@ impl Http {
             .with_config()
             .limit(limit)
             .read_to_vec()
-            .map_err(|e| Error::download(url, format!("couldn't download {url}: {e}")))
+            .map_err(|e| failed(url, e))
     }
 
     /// Streams `url` into the new file `dest`, returning the body's SHA-256 (lower-case hex);
@@ -158,9 +156,7 @@ impl Http {
         let mut total = 0u64;
         let copied = (|| {
             loop {
-                let n = body
-                    .read(&mut buf)
-                    .map_err(|e| Error::download(url, format!("couldn't download {url}: {e}")))?;
+                let n = body.read(&mut buf).map_err(|e| failed(url, e))?;
                 if n == 0 {
                     break;
                 }
@@ -236,6 +232,8 @@ mod tests {
         let h = Http::default();
         let e = h.get(&s.url("/missing"), 10).unwrap_err();
         assert!(e.message.contains("HTTP 404"), "{}", e.message);
+        assert_eq!(e.hint, None, "what isn't there won't come by trying again");
+        assert!(!e.retryable);
         assert_eq!(e.details["url"], s.url("/missing"));
         assert!(
             h.get(&s.url("/boom"), 10)
@@ -247,6 +245,7 @@ mod tests {
         assert!(h.download(&s.url("/boom"), &d.path().join("x")).is_err());
         let e = h.get("http://127.0.0.1:1/nothing", 10).unwrap_err();
         assert_eq!(e.code, "download_failed");
+        assert_eq!(e.hint.as_deref(), Some("Try again. Is the network up?"));
         s.truncated("/short", 1000, b"abc".to_vec());
         assert!(h.download(&s.url("/short"), &d.path().join("y")).is_err());
         assert!(!d.path().join("y").exists());

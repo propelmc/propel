@@ -9,6 +9,9 @@ updates and dispatches to Propel's modules (`propel dev …`, `propel box …` w
 machine work, a module its product's.
 
 - `docs/design.md`: layout, dispatch, the release manifests and the trust model, in brief.
+- `docs/module-contract.md`: the rules every module and `propel` itself follow (exit codes,
+  options, output, words). `scripts/check-module.sh PROGRAM` checks a program against them; the
+  modules' CI runs it from here, so it needs only a POSIX shell and jq.
 - `install.sh` / `install.ps1`: the installers; `action.yml`: the GitHub Action for plugin CI.
 - **Each module's `//!` doc is its reference.** Read it before changing the module, and keep it
   current in the same change.
@@ -17,7 +20,7 @@ machine work, a module its product's.
 
 ```bash
 scripts/install-hooks.sh                  # once per clone: pre-commit, commit-msg and pre-push hooks
-scripts/pre-push.sh [--fast|--strict]     # every push gate this host can run: privacy, fmt, clippy, tests, cross clippy, coverage, shellcheck
+scripts/pre-push.sh [--fast|--strict]     # every push gate this host can run: privacy, fmt, clippy, tests, the contract, cross clippy, coverage, shellcheck
 cargo test                                # unit tests, the built binary end to end, the installers
 cargo test commands::install              # one module
 scripts/coverage-gate.sh                  # cargo llvm-cov, then every src/ file ≥ 90% of its lines
@@ -71,7 +74,10 @@ Each is a rule whose violation is a bug; the named module's docs and tests hold 
   Windows the engine is told it (`PROPEL_HOME`), as modules are.
 - **Modules get exactly the handoff environment** (`dispatch.rs::HANDOFF_VARS`): set from this run
   or removed, never inherited.
-- **Every error is an `Error` with a stable code** (`error.rs`); the exit code comes from the code.
+- **Every error is an `Error` with a stable code** (`error.rs`); the exit code comes from the code,
+  by the table in `docs/module-contract.md`, which a new code enters first.
+- **Stdout is the answer** (`ui.rs`): progress, hints, warnings and errors go to stderr; with
+  `--json` exactly one object, on one line.
 
 ## Keeping This File Short
 

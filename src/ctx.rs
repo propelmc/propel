@@ -240,7 +240,7 @@ pub struct Ctx {
     pub color: bool,
     /// Colors on stderr.
     pub color_err: bool,
-    /// Stdout is a terminal: spinners animate.
+    /// Stderr is a terminal: spinners animate.
     pub tty: bool,
     /// Stdin is a terminal: questions can be asked.
     pub interactive: bool,
@@ -313,7 +313,7 @@ impl Ctx {
             version: hook("PROPEL_FAKE_VERSION").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
             color: probe.stdout_tty && !no_color,
             color_err: probe.stderr_tty && !no_color,
-            tty: probe.stdout_tty,
+            tty: probe.stderr_tty,
             interactive: probe.stdin_tty,
             ci,
             module_timeout: MODULE_DOCTOR_TIMEOUT,

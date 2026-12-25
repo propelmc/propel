@@ -46,7 +46,7 @@ fn removes_box_keeping_dev_and_the_runtime() {
     assert!(t.runner.calls().is_empty());
     // `propel run` goes with it.
     let o = t.run(&["run", "--eula"]);
-    assert_eq!(o.code, 2, "{o:?}");
+    assert_eq!(o.code, 14, "{o:?}");
     assert!(
         o.err.contains("`propel run` requires the `box` module"),
         "{}",
@@ -99,8 +99,9 @@ fn the_last_module_asks() {
         ]
     );
     assert!(
-        o.out
-            .contains("The Propel runtime stays; remove it with 'propel uninstall --all'"),
+        o.out.contains(
+            "The Propel runtime stays, with its snapshots and the worlds in its volumes. 'propel uninstall --all' removes it"
+        ),
         "{}",
         o.out
     );
@@ -127,12 +128,35 @@ fn without_a_terminal() {
     assert_eq!(t.run(&["uninstall", "dev"]).code, 0);
     let o = t.run(&["uninstall", "host"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(o.out.contains("The Propel runtime stays"), "{}", o.out);
+    assert!(
+        o.out.contains("'propel uninstall --all --yes' removes it"),
+        "{}",
+        o.out
+    );
     assert!(t.runner.calls().is_empty());
+
+    // Said also to who wants little or nothing to read. JSON is for programs: nobody is asked, terminal or not.
+    for flag in ["-q", "--json"] {
+        let mut t = two_modules();
+        t.interactive = true;
+        assert_eq!(t.run(&["uninstall", "dev"]).code, 0);
+        t.interactive = flag == "--json";
+        let o = t.run(&["uninstall", "host", flag]);
+        assert_eq!(o.code, 0, "{o:?}");
+        assert!(
+            o.out.contains("The Propel runtime stays, with its snapshots"),
+            "{o:?}"
+        );
+        assert!(t.prompt.asked().is_empty());
+        if flag == "--json" {
+            assert_eq!(o.json()["kept"].as_array().unwrap().len(), 1);
+            assert_eq!(t.run(&["uninstall", "--all", "--json"]).code, 14);
+        }
+    }
 
     let t = two_modules();
     let o = t.run(&["uninstall", "--all"]);
-    assert_eq!(o.code, 2);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("needs confirmation"), "{}", o.err);
     assert!(o.err.contains("--yes"));
     assert_eq!(t.state().modules.len(), 2, "nothing removed");
@@ -145,17 +169,9 @@ fn declining_all_removes_nothing() {
     t.prompt.answer(Some(false));
     let o = t.run(&["uninstall", "--all"]);
     assert_eq!(o.code, 130, "{o:?}");
-    assert!(o.out.ends_with("  ⚠  Cancelled\n\n"), "{}", o.out);
-    assert!(o.err.is_empty(), "{}", o.err);
+    assert_eq!(o.err, "\n  ⚠  Cancelled\n");
     assert_eq!(t.state().modules.len(), 2);
     assert!(t.runner.calls().is_empty());
-    // --json reports it as the error it is.
-    let mut t = two_modules();
-    t.interactive = true;
-    t.prompt.answer(Some(false));
-    let o = t.run(&["uninstall", "--all", "--json"]);
-    assert_eq!(o.code, 130);
-    assert_eq!(o.err_json()["error"]["code"], "cancelled");
 }
 
 #[test]
@@ -182,7 +198,11 @@ fn all_removes_propel() {
     let t = two_modules();
     let o = t.run(&["uninstall", "--all", "--yes"]);
     assert!(o.out.contains("✓  Removed propel"), "{}", o.out);
-    assert!(!o.out.contains("PATH"), "nothing to take off it: {}", o.out);
+    assert!(
+        !format!("{o:?}").contains("PATH"),
+        "nothing to take off it: {}",
+        o.out
+    );
 }
 
 /// What modules and the runtime leave in the root goes too, and so the root itself.
@@ -305,7 +325,7 @@ fn windows_keeps_its_user_path() {
     t.save_state(&s);
     let o = t.run(&["uninstall", "--all", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(o.out.contains("may still be on your PATH"), "{}", o.out);
+    assert!(o.err.contains("may still be on your PATH"), "{}", o.err);
 }
 
 #[test]
@@ -318,7 +338,7 @@ fn running_servers_block_removal() {
         )
     });
     let o = t.run(&["uninstall", "--all", "--yes"]);
-    assert_eq!(o.code, 2, "{o:?}");
+    assert_eq!(o.code, 13, "{o:?}");
     assert!(o.err.contains("Propel servers are still running"), "{}", o.err);
     assert!(o.err.contains("--force"));
     assert!(t.state().engine.is_some(), "the runtime is kept");
@@ -339,7 +359,7 @@ fn running_servers_block_removal() {
         )
     });
     let o = t.run(&["uninstall", "--all", "--yes"]);
-    assert_eq!(o.code, 3);
+    assert_eq!(o.code, 13);
     assert!(o.err.contains("doesn't answer"), "{}", o.err);
 
     let t = two_modules();
@@ -361,9 +381,9 @@ fn missing_engine_files() {
     let o = t.run(&["uninstall", "dev", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(
-        o.out.contains("⚠  The Propel runtime's files are missing"),
+        o.err.contains("⚠  The Propel runtime's files are missing"),
         "{}",
-        o.out
+        o.err
     );
     assert!(t.state().engine.is_none());
     assert!(t.runner.calls().is_empty());
@@ -377,7 +397,7 @@ fn no_runtime_at_all() {
     t.save_state(&s);
     let o = t.run(&["uninstall", "dev", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(o.out.contains("No Propel runtime to remove"), "{}", o.out);
+    assert!(o.err.contains("No Propel runtime to remove"), "{}", o.err);
 }
 
 #[test]
@@ -422,7 +442,7 @@ fn an_earlier_vm_stays_and_is_said() {
         let o = t.run(&["uninstall", "--all", "--yes"]);
         assert_eq!(o.code, 0, "{o:?}");
         let says = "The Linux VM of earlier versions is still in ";
-        assert_eq!(o.out.matches(says).count(), 1, "{}", o.out);
+        assert_eq!(o.err.matches(says).count(), 1, "{}", o.err);
         assert!(vm.is_dir());
 
         state();
@@ -437,30 +457,32 @@ fn an_earlier_vm_stays_and_is_said() {
 /// With a runtime that still runs in it, it goes: said before anything is removed, in time for a no.
 #[test]
 fn a_vm_that_goes_with_its_runtime_is_said_first() {
-    let t = TestEnv::new().with_os(Os::Macos);
+    let mut t = TestEnv::new().with_os(Os::Macos);
     t.engine_ok();
     std::fs::create_dir_all(t.root().path().join("lima/propel-vm")).unwrap();
     let mut s = installed(None, &[]);
     s.engine = Some(t.managed_engine("0.3.1"));
     t.save_state(&s);
-    let o = t.run(&["uninstall", "--all", "--yes"]);
-    assert_eq!(o.code, 0, "{o:?}");
-    let at = |what: &str| o.out.find(what).unwrap_or_else(|| panic!("{what}: {}", o.out));
-    assert!(at("goes with the runtime") < at("Removed the Propel runtime"));
+    t.interactive = true;
+    t.prompt.answer(Some(false));
+    let o = t.run(&["uninstall", "--all"]);
+    assert_eq!(o.code, 130, "{o:?}");
+    assert!(o.err.contains("goes with the runtime"), "{}", o.err);
+    assert!(t.state().engine.is_some());
 }
 
 #[test]
 fn modules_that_arent_installed() {
     let t = two_modules();
     let o = t.run(&["uninstall", "nope"]);
-    assert_eq!(o.code, 5);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("isn't installed"), "{}", o.err);
     assert!(o.err.contains("propel version"));
     let o = t.run(&["uninstall"]);
-    assert_eq!(o.code, 2, "a module or --all is required");
+    assert_eq!(o.code, 14, "a module or --all is required");
     // `run` and `engine` are refused as install refuses them, not "isn't installed".
     let o = t.run(&["uninstall", "run"]);
-    assert_eq!(o.code, 2, "{o:?}");
+    assert_eq!(o.code, 14, "{o:?}");
     assert!(
         o.err.contains("`propel run` is short for `propel box run`"),
         "{}",
@@ -468,7 +490,7 @@ fn modules_that_arent_installed() {
     );
     assert!(o.err.contains("Run 'propel install box'"), "{}", o.err);
     let o = t.run(&["uninstall", "engine"]);
-    assert_eq!(o.code, 2, "{o:?}");
+    assert_eq!(o.code, 14, "{o:?}");
     assert!(o.err.contains("`engine` is not a module"), "{}", o.err);
     assert_eq!(t.state().modules.len(), 2, "nothing is removed");
 }
@@ -521,9 +543,9 @@ fn a_runtime_propel_did_not_install_stays() {
     let o = t.run(&["uninstall", "dev", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(
-        o.out.contains("wasn't installed by propel; it stays"),
+        o.err.contains("wasn't installed by propel; it stays"),
         "{}",
-        o.out
+        o.err
     );
     assert!(t.runner.calls().is_empty(), "never run");
     assert!(on_path.exists());
@@ -559,9 +581,9 @@ fn what_cant_be_removed_is_said_and_kept() {
     let o = t.run(&["uninstall", "--all", "--yes"]);
     mode(&t.root().bin(), 0o755);
     assert!(
-        o.out.contains("is in use; delete it once this command ends"),
+        o.err.contains("is in use; delete it once this command ends"),
         "{}",
-        o.out
+        o.err
     );
     assert!(!o.out.contains("Removed propel\n"), "{}", o.out);
 
@@ -572,6 +594,6 @@ fn what_cant_be_removed_is_said_and_kept() {
     let o = t.run(&["uninstall", "host", "--yes"]);
     mode(&t.root().engines(), 0o755);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(o.out.contains("Couldn't remove the runtime's files"), "{}", o.out);
+    assert!(o.err.contains("Couldn't remove the runtime's files"), "{}", o.err);
     assert!(t.state().engine.is_none(), "the state forgets the runtime first");
 }

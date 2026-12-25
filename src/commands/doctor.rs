@@ -14,7 +14,8 @@
 //!    `<engine> connect --no-start --json`, which never wakes a sleeping VM or daemon.
 //! 3. **Modules:** each module installed with `"doctor": true` runs `<entry> --doctor --json`
 //!    (10 s at most, with the handoff environment). Its stdout is `{"checks": [...]}` of rows
-//!    shaped as the engine's: `{id, title, status: pass|warn|fail|skip, summary, fix?, detail?}`.
+//!    shaped as the engine's: `{id, title, status: pass|warn|fail|skip, summary, fix?, detail?}`
+//!    (`docs/module-contract.md`).
 //!
 //! Every text a row takes from the engine or a module (summary, fix, detail) is put in `propel`
 //! terms (`engine::translate`).
@@ -25,7 +26,7 @@
 use super::Run;
 use crate::ctx::Os;
 use crate::dispatch::{self, EngineSource, ModuleBin, resolve_engine, resolve_module};
-use crate::engine::{Engine, translate};
+use crate::engine::{self, Engine, translate};
 use crate::error::{Result, code};
 use crate::fsx;
 use crate::manifest;
@@ -271,7 +272,7 @@ fn compat(r: &Run, s: &Installed) -> Row {
             Status::Fail,
             "no Propel runtime is installed",
         )
-        .fix("propel update engine");
+        .fix("propel update runtime");
     };
     let checked = crate::commands::install::needs(s, None, None)
         .and_then(|n| solver::requirement(&n))
@@ -327,7 +328,7 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
                 Status::Fail,
                 format!("{} is missing", bin.path.display()),
             )
-            .fix("propel update engine"),
+            .fix("propel update runtime"),
         ];
     }
     let e = Engine::new(ctx, &bin.path).host(r.global.host.as_deref());
@@ -346,7 +347,7 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
                 Status::Fail,
                 format!("couldn't run: {}", err.message),
             )
-            .fix(err.hint.unwrap_or_else(|| "propel update engine".to_owned())),
+            .fix(err.hint.unwrap_or_else(|| "propel update runtime".to_owned())),
         ),
     }
     rows.push(match e.connect_no_start() {
@@ -373,10 +374,9 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
                 code::VERSION_MISMATCH | "unauthorized" => Status::Warn,
                 _ => Status::Fail,
             };
-            let fix = err.hint.clone().unwrap_or_else(|| match err.code.as_str() {
-                code::VERSION_MISMATCH => "propel update".to_owned(),
-                _ => "propel update engine".to_owned(),
-            });
+            // Who reads this has just run it.
+            let hint = err.hint.filter(|h| h != engine::DOCTOR);
+            let fix = hint.unwrap_or_else(|| "propel update runtime".to_owned());
             row("runtime", "connect", "Propel runtime", status, err.message).fix(fix)
         }
     });
@@ -474,9 +474,9 @@ fn render(r: &mut Run, heading: &str, rows: &[Row]) {
             format!("{}  {}", x.title, summary.collect::<Vec<_>>().join("\n     "))
         };
         match x.status {
-            Status::Pass => r.ui.success(&line, None),
-            Status::Warn => r.ui.warning(&line),
-            Status::Fail => r.ui.error(&line),
+            Status::Pass => r.ui.row(&style.success(&line, None)),
+            Status::Warn => r.ui.row(&style.warning(&line)),
+            Status::Fail => r.ui.row(&style.error(&line)),
             Status::Info => r.ui.info(&x.title, &x.summary),
             Status::Skip => r.ui.status(&format!("{}: {}", x.title, x.summary)),
         }
@@ -484,12 +484,12 @@ fn render(r: &mut Run, heading: &str, rows: &[Row]) {
             && let Some(f) = &x.fix
             && !f.is_empty()
         {
-            r.ui.detail(f);
+            r.ui.status(f);
         }
         if r.global.verbose > 0
             && let Some(d) = &x.detail
         {
-            r.ui.detail(d);
+            r.ui.status(d);
         }
     }
 }
@@ -523,11 +523,12 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
             render(r, &manifest::title(n), rows);
         }
         r.ui.end_block();
-        match failed {
-            0 => r.ui.success("Propel is ready", None),
-            1 => r.ui.error("1 check failed"),
-            n => r.ui.error(&format!("{n} checks failed")),
-        }
+        let style = r.ui.style;
+        r.ui.row(&match failed {
+            0 => style.success("Propel is ready", None),
+            1 => style.error("1 check failed"),
+            n => style.error(&format!("{n} checks failed")),
+        });
         r.ui.end_view();
     }
     Ok(if failed == 0 { 0 } else { 1 })

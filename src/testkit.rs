@@ -713,6 +713,11 @@ impl TestEnv {
         );
     }
 
+    /// Whether the engine runs in a VM, as `vm config` tells.
+    pub fn engine_vm(&self, vm: bool) {
+        self.runner.on_engine("vm", move |_| vm_config(vm));
+    }
+
     /// An engine that answers every machine-CLI command successfully: `version` reports the
     /// version its directory names, `connect --no-start` an asleep daemon.
     pub fn engine_ok(&self) {
@@ -728,6 +733,9 @@ impl TestEnv {
                 r#"{{"api":1,"running":false,"endpoint":"unix:/run/propel/propel.sock","token_file":null,"engine":{{"version":"{v}","build_id":"build-{v}"}},"backend":null,"features":[]}}"#
             ))
         });
+        // Those before 0.4 ran in one on macOS.
+        self.runner
+            .on_engine("vm", |c| vm_config(version_of(&engine_path(c)).as_str() < "0.4"));
         let (os, sysroot) = (self.platform.os, self.sysroot());
         self.runner.on_engine("setup", move |c| {
             // Like the real one: on Linux, a root-owned copy and an enabled socket.
@@ -752,6 +760,15 @@ impl TestEnv {
             |_| Output::ok(""),
         );
     }
+}
+
+/// What `vm config` answers on an engine that runs in a VM, and on one that doesn't.
+fn vm_config(vm: bool) -> Output {
+    if vm {
+        return Output::ok(r#"{"name":"propel-vm","status":"running"}"#);
+    }
+    let e = r#"{"error":{"code":"env_unsupported","message":"`propel-engine vm` is Windows only"}}"#;
+    Output::failed(8, e)
 }
 
 /// An engine's version: its `#version` line, else the directory it is in

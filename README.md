@@ -47,13 +47,16 @@ propel install dev|box    # install a module (and the shared runtime it needs)
 propel dev                # live plugin development loop (see `propel dev --help`)
 propel run …              # short for `propel box run …`: run a disposable server
 propel update [--check]   # update modules, the runtime, and `propel` itself
-propel config             # when an unused Propel sleeps (Windows)
+propel config             # show Propel's home and runtime (on Windows also: set when an unused Propel sleeps)
 propel doctor             # diagnose setup issues across platform, runtime, and modules
 propel version            # show installed versions
+propel help box start     # the help of any command
 propel uninstall dev      # remove a module and its cache (`--all`: remove Propel, with all snapshots and the worlds in volumes)
 ```
 
-Every platform command supports `--json` (single JSON object on stdout; progress and structured errors on stderr), `-q`, and `-v`. Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows). To put it elsewhere, set `PROPEL_HOME` when you run the installer; `propel` then finds that home from where it is installed, so new shells don't need `PROPEL_HOME` set, and a `PROPEL_HOME` that is set still wins.
+`propel`'s own commands take `--json` (one JSON object on stdout, or an error as JSON on stderr), `-q` (only results, warnings and errors) and `-v`, before or after the command. What you asked for goes to stdout; progress, hints, warnings and errors go to stderr. The exit code says what kind of thing went wrong: see [the table](docs/module-contract.md#exit-codes).
+
+Propel stores its state in `~/.propel` (`%LOCALAPPDATA%\propel` on Windows). To put it elsewhere, set `PROPEL_HOME` when you run the installer; `propel` then finds that home from where it is installed, so new shells don't need `PROPEL_HOME` set, and a `PROPEL_HOME` that is set still wins.
 
 ## GitHub Actions
 
@@ -69,6 +72,6 @@ Any build tool or test framework works: `propel run` restores a fresh server, ex
 
 ## Developing
 
-See [AGENTS.md](AGENTS.md) and [docs/design.md](docs/design.md).
+See [AGENTS.md](AGENTS.md) and [docs/design.md](docs/design.md). What every module keeps to, so that they are one tool: [docs/module-contract.md](docs/module-contract.md).
 
 Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)).

@@ -16,7 +16,7 @@
 //!    `sudo <engine> setup --json`. Linux counts as set up when a root-owned
 //!    `/usr/local/lib/propel/propel-engine` (or `/usr/local/bin/propel-engine`,
 //!    [`system_engines`]) is the active version and `propel.socket` is enabled; macOS and
-//!    Windows when `engine.provisioned` is the active version. `propel update engine` sets the
+//!    Windows when `engine.provisioned` is the active version. `propel update runtime` sets the
 //!    host up again whatever it looks like (`force`): the engine's own remedies point there.
 //! 5. A new engine is checked (`version --json`, `connect --no-start --json`). Any failure in 3–5
 //!    removes what this install created and leaves `installed.json` as it was, so the previous
@@ -65,9 +65,10 @@ pub struct Spec {
 pub fn not_a_module(name: &str) -> Option<Error> {
     use crate::dispatch::{BLOCKED, RUN, RUN_MODULE};
     if name == BLOCKED {
-        return Some(Error::invalid(
-            "`engine` is not a module: Propel installs its runtime by itself",
-        ));
+        return Some(
+            Error::invalid("`engine` is not a module: Propel installs its runtime by itself")
+                .with_hint("Run 'propel update runtime' to get its newest version"),
+        );
     }
     (name == RUN).then(|| {
         Error::invalid(format!(
@@ -168,6 +169,8 @@ pub struct EngineStep {
     pub created: Option<PathBuf>,
     /// `PROPEL_ENGINE`, which replaces the managed engine.
     pub overridden: Option<PathBuf>,
+    /// The newest release, when it was looked up.
+    pub latest: Option<String>,
     pub setup: Option<Value>,
 }
 
@@ -257,6 +260,7 @@ pub fn ensure_engine(
     let mut step = EngineStep {
         before: before.clone(),
         after: before.clone(),
+        latest: fetched.as_ref().map(|m| m.version.clone()),
         ..EngineStep::default()
     };
     match plan {
@@ -295,7 +299,7 @@ pub fn system_engine(ctx: &Ctx) -> Option<PathBuf> {
 }
 
 /// Whether the host must be (re)provisioned for `e` (always when `changed`: a new engine, or
-/// `propel update engine` asking for it).
+/// `propel update runtime` asking for it).
 pub fn needs_setup(ctx: &Ctx, e: &EngineState, changed: bool) -> bool {
     if changed {
         return true;
@@ -339,11 +343,11 @@ fn root_for_setup(r: &mut Run, yes: bool) -> Result<bool> {
     }
     let why = "Propel needs root permission once to set up its Linux service and KVM access";
     if !yes {
-        if !ctx.interactive {
+        if !r.can_ask() {
             return Err(Error::invalid(format!("{why}, and can't ask here"))
                 .with_hint("Run it again with --yes to set it up with sudo"));
         }
-        r.ui.status(&format!("{why}."));
+        r.ui.hint(&format!("{why}."));
         if ctx.prompt.confirm("Continue with sudo?", true) != Some(true) {
             return Err(Error::cancelled("The Propel runtime is not set up")
                 .with_hint("Run the same command again when you're ready"));
@@ -448,7 +452,7 @@ pub fn activate_engine(r: &mut Run, step: &mut EngineStep, yes: bool, force: boo
         }
     };
     // What one that ran in its VM has downloaded is in there.
-    let in_vm = |v: &str| old_vm::runs(r.ctx.platform.os, v);
+    let in_vm = |v: &str| old_vm::runs(r.ctx, v);
     let first =
         !(step.before.as_ref()).is_some_and(|b| was_set_up(b) && (in_vm(&after.active) || !in_vm(&b.active)));
     let report = match run_setup(r, &exe, sudo, first) {
@@ -671,7 +675,7 @@ pub fn run(r: &mut Run, a: &InstallArgs) -> Result<u8> {
     } else {
         r.ui.end_block();
         for rep in &reports {
-            r.ui.info("Next", &format!("propel {} --help", rep.name));
+            r.ui.hint(&format!("Next: 'propel {} --help'", rep.name));
         }
         r.ui.end_view();
     }

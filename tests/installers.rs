@@ -296,7 +296,7 @@ mod sh {
         std::os::unix::fs::symlink("/nonexistent/zshenv", h.join(".zshenv")).unwrap();
         std::os::unix::fs::symlink("/nonexistent/x", h.join(".local/bin/propel")).unwrap();
         let (code, _, err) = run(install_sh(&t).env("SHELL", "/bin/zsh"), &["version"]);
-        assert_eq!(code, 2, "`propel install version` ran: {err}");
+        assert_eq!(code, 14, "`propel install version` ran: {err}");
         assert!(
             err.contains("Couldn't write ~/.zshenv; add this line to it yourself"),
             "{err}"
@@ -724,7 +724,7 @@ mod ps1 {
             let (code, out, err) = run(&mut install_ps1(&t, shell), &["version"]);
             // `propel install version`: `version` is no module, so the install step fails after
             // propel is in place, and its exit code is the script's.
-            assert_eq!(code, 2, "{shell}: {out}{err}");
+            assert_eq!(code, 14, "{shell}: {out}{err}");
             let bin = t.root().bin();
             assert!(bin.join("propel.exe").is_file());
             assert!(bin.join("ppl.exe").is_file());

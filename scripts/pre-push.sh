@@ -19,7 +19,9 @@
 #   cross        clippy for the release targets but this host's (aarch64/x86_64-unknown-linux-musl,
 #                x86_64-pc-windows-gnu standing in for msvc) through cargo-zigbuild
 #   coverage     cargo llvm-cov, then scripts/coverage-gate.sh (every file ≥ 90% of its lines)
-#   shell        sh -n / bash -n and shellcheck on install.sh, scripts/ and .githooks/
+#   contract     scripts/check-module.sh on the built propel (docs/module-contract.md; needs jq)
+#   shell        sh -n / bash -n and shellcheck on install.sh, scripts/ and .githooks/, and the
+#                tests of the scripts
 #
 # Not covered: tests on real macOS and Windows hosts (ci.yml's matrix), install.ps1 (it needs
 # PowerShell: ci.yml's Windows job runs it), the PR title (ci.yml's pr-title job: the same
@@ -81,9 +83,11 @@ pushed_files() {
 }
 
 # `affects_rust PATH`: whether a change to PATH can change what cargo builds or tests (the
-# installer tests run install.sh and read install.ps1 and .github/minisign.pub).
+# installer tests run install.sh and read install.ps1 and .github/minisign.pub, a unit test reads
+# the contract's exit codes).
 affects_rust() {
   case $1 in
+    docs/module-contract.md) return 0 ;;
     *.md | LICENSE* | .gitignore | .github/workflows/* | action.yml) return 1 ;;
     *) return 0 ;;
   esac
@@ -128,6 +132,11 @@ rust_checks() {
   step fmt cargo fmt --check
   step clippy cargo clippy --all-targets -- -D warnings
   step test cargo test
+  if have jq; then
+    step contract scripts/check-module.sh "${CARGO_TARGET_DIR:-target}/debug/propel"
+  else
+    skip contract "install jq"
+  fi
   if [ "$fast" = 1 ]; then
     skip cross "--fast"
     skip coverage "--fast"
@@ -161,6 +170,11 @@ shell_checks() {
   # shellcheck disable=SC2016 # expanded by the inner bash
   step "shell syntax" bash -c 'sh -n install.sh && for f in "$@"; do bash -n "$f" || exit 1; done' _ "${scripts[@]}"
   step "commit-msg tests" scripts/test-check-commit-msg.sh
+  if have jq; then
+    step "check-module tests" scripts/test-check-module.sh
+  else
+    skip "check-module tests" "install jq"
+  fi
   if have shellcheck; then
     # shellcheck disable=SC2016 # expanded by the inner bash
     step shellcheck bash -c 'shellcheck -s sh install.sh && shellcheck -x "$@"' _ "${scripts[@]}"

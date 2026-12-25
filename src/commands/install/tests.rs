@@ -37,7 +37,8 @@ fn specs() {
             .message
             .contains("not a version")
     );
-    assert!(parse_spec("engine").unwrap_err().message.contains("not a module"));
+    let e = parse_spec("engine").unwrap_err();
+    assert!(e.message.contains("not a module") && e.hint.unwrap().contains("'propel update runtime'"));
     let e = parse_spec("devv").unwrap_err();
     assert_eq!(e.hint.as_deref(), Some("The modules you can install: dev, box"));
     assert_eq!(
@@ -70,9 +71,9 @@ fn fresh_install_on_linux_with_sudo() {
     assert!(o.out.contains("✓  Propel runtime 0.2.0"), "{}", o.out);
     assert!(o.out.contains("✓  Propel runtime set up"), "{}", o.out);
     assert!(o.out.contains("✓  Propel Dev 0.1.0 installed"), "{}", o.out);
-    assert!(o.out.contains("➜  Next  propel dev --help"));
+    assert!(o.err.contains("Next: 'propel dev --help'"));
     assert!(o.out.ends_with("\n\n"));
-    assert!(!o.out.contains("propel-engine"));
+    assert!(!format!("{o:?}").contains("propel-engine"));
     let s = t.state();
     let e = s.engine.as_ref().unwrap();
     assert_eq!(
@@ -137,7 +138,7 @@ fn asks_before_sudo() {
     assert_eq!(o.code, 0, "{o:?}");
     assert_eq!(t.prompt.asked(), ["Continue with sudo?"]);
     assert!(
-        o.out
+        o.err
             .contains("Propel needs root permission once to set up its Linux service and KVM access.")
     );
 
@@ -147,7 +148,7 @@ fn asks_before_sudo() {
     let o = t.run(&["install", "dev"]);
     // Declining is propel-dev's `⚠ Cancelled` (exit 130), not an error.
     assert_eq!(o.code, 130, "{o:?}");
-    assert!(o.out.ends_with("  ⚠  Cancelled\n\n"), "{}", o.out);
+    assert!(o.err.ends_with("  ⚠  Cancelled\n"), "{}", o.err);
     assert!(!o.err.contains("✗"), "{}", o.err);
     assert!(t.state().modules.is_empty());
     assert!(!t.root().module_dir("dev").join("0.1.0").exists());
@@ -161,7 +162,7 @@ fn asks_before_sudo() {
 fn non_interactive_without_yes_needs_yes() {
     let t = published();
     let o = t.run(&["install", "dev"]);
-    assert_eq!(o.code, 2);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("--yes"), "{}", o.err);
     assert_eq!(t.state(), crate::state::Installed::default());
 }
@@ -173,7 +174,7 @@ fn sudo_missing_or_refusing() {
     t.publish_module("dev", "0.1.0", 1, "0.2.0", true);
     t.engine_ok();
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 8);
+    assert_eq!(o.code, 13);
     assert!(o.err.contains("sudo isn't installed"), "{}", o.err);
 
     let t = published();
@@ -191,13 +192,13 @@ fn macos_and_windows_set_up_without_sudo() {
     let o = t.run(&["install", "dev"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(
-        o.out
+        o.err
             .contains("Setting up the Propel runtime (the first time downloads about 200 MB)…")
     );
     assert!(
-        o.out.contains("  Downloading assets…\n"),
+        o.err.contains("  Downloading assets…\n"),
         "progress is streamed: {}",
-        o.out
+        o.err
     );
     assert_eq!(t.runner.engine_calls()[0], "setup --json");
     let e = t.state().engine.unwrap();
@@ -315,7 +316,7 @@ fn api_conflicts_are_refused() {
     s.modules.get_mut("host").unwrap().engine.api = 2;
     t.save_state(&s);
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 2);
+    assert_eq!(o.code, 14);
     assert!(
         o.err.contains("Propel Host needs Propel runtime API 2"),
         "{}",
@@ -330,7 +331,7 @@ fn unsatisfiable_minimum() {
     t.publish_engine("0.4.0", 1, true);
     t.publish_module("dev", "0.1.0", 1, "0.5.0", true);
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 5);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("needs Propel runtime 0.5.0 or newer"), "{}", o.err);
     assert!(!t.root().installed_json().exists());
 }
@@ -343,7 +344,7 @@ fn pinned_versions() {
     assert_eq!(o.code, 0, "{o:?}");
     assert_eq!(t.state().modules["dev"].version, "0.1.0");
     let o = t.run(&["install", "dev@9.9.9", "--yes"]);
-    assert_eq!(o.code, 10);
+    assert_eq!(o.code, 11);
     assert!(o.err.contains("404"), "{}", o.err);
 }
 
@@ -359,7 +360,7 @@ fn installs_box() {
     let o = t.run(&["install", "box", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(o.out.contains("✓  Propel Box 0.1.0 installed"), "{}", o.out);
-    assert!(o.out.contains("➜  Next  propel box --help"), "{}", o.out);
+    assert!(o.err.contains("Next: 'propel box --help'"), "{}", o.err);
     let m = &t.state().modules["box"];
     assert_eq!(
         (m.version.as_str(), m.entry.as_str()),
@@ -408,7 +409,7 @@ fn installs_box() {
         b"tampered".to_vec(),
     );
     let o = t2.run(&["install", "box", "--yes"]);
-    assert_eq!(o.code, 10, "{o:?}");
+    assert_eq!(o.code, 11, "{o:?}");
     assert!(o.err.contains("is corrupt"), "{}", o.err);
     assert!(!t2.root().module_dir("box").exists());
     assert!(!t2.root().installed_json().exists());
@@ -481,7 +482,7 @@ fn corrupt_downloads_change_nothing() {
     t.server
         .publish("propelmc/propel-dev", "0.1.0", file, b"tampered".to_vec());
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 10);
+    assert_eq!(o.code, 11);
     assert!(o.err.contains("is corrupt"), "{}", o.err);
     assert!(!t.root().installed_json().exists());
     assert!(!t.root().engine_dir("0.2.0").exists());
@@ -498,7 +499,7 @@ fn corrupt_downloads_change_nothing() {
         "propel-engine-x86_64-unknown-linux-musl",
         b"x".to_vec(),
     );
-    assert_eq!(t.run(&["install", "dev", "--yes"]).code, 10);
+    assert_eq!(t.run(&["install", "dev", "--yes"]).code, 11);
     assert!(!t.root().engine_dir("0.2.0").exists());
 }
 
@@ -512,7 +513,7 @@ fn unsigned_manifests_are_refused() {
         t.keys.sign(b"other").into_bytes(),
     );
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 10);
+    assert_eq!(o.code, 11);
     assert!(
         o.err.contains("module.json's signature doesn't verify"),
         "{}",
@@ -526,7 +527,7 @@ fn broken_module_archives() {
     let tgz = crate::testkit::tar_gz(&[crate::testkit::Entry::File("README", b"x", 0o644)]);
     publish_module_with_archive(&t, tgz);
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 2);
+    assert_eq!(o.code, 14);
     assert!(o.err.contains("its archive has no bin/propel-dev"), "{}", o.err);
     let evil = crate::testkit::tar_gz(&[crate::testkit::Entry::File("../evil", b"x", 0o644)]);
     publish_module_with_archive(&t, evil);
@@ -560,7 +561,7 @@ fn unsupported_platforms() {
     let mut t = published();
     t.platform.arch = "riscv64".into();
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 8);
+    assert_eq!(o.code, 13);
     assert!(o.err.contains("doesn't support linux on riscv64"), "{}", o.err);
     let t = TestEnv::new().with_os(Os::Macos);
     publish_module_with_archive(&t, vec![]);
@@ -580,7 +581,7 @@ fn setup_failure_rolls_back() {
         Output::failed(8, r#"{"error":{"code":"env_unsupported","message":"KVM is unusable","details":{"remedy":"sudo propel-engine setup"}}}"#)
     });
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 8, "{o:?}");
+    assert_eq!(o.code, 13, "{o:?}");
     assert!(o.err.contains("KVM is unusable"));
     assert!(
         o.err
@@ -588,7 +589,7 @@ fn setup_failure_rolls_back() {
         "{}",
         o.err
     );
-    assert!(o.err.contains("propel update engine"));
+    assert!(o.err.contains("propel update runtime"));
     assert!(!o.err.contains("propel-engine"));
     let after = t.state();
     assert_eq!(after.engine.unwrap().active, "0.2.0");
@@ -616,7 +617,7 @@ fn a_new_engine_that_fails_its_checks_is_rolled_back() {
         }
     });
     let o = t.run(&["install", "dev", "--yes"]);
-    assert_eq!(o.code, 3, "{o:?}");
+    assert_eq!(o.code, 13, "{o:?}");
     assert!(o.err.contains("rolled back"), "{}", o.err);
     // Setup ran with 0.3.0, then again with 0.2.0 to put the host back.
     let setups: Vec<String> = t
@@ -651,10 +652,10 @@ fn restart_pending_is_a_warning() {
     let o = t.run(&["install", "dev", "--yes"]);
     assert_eq!(o.code, 0);
     assert!(
-        o.out
+        o.err
             .contains("⚠  Propel's service switches to the new runtime once its running servers stop"),
         "{}",
-        o.out
+        o.err
     );
 }
 
@@ -670,7 +671,7 @@ fn propel_engine_override_leaves_the_runtime_alone() {
     assert!(t.state().engine.is_none());
     assert!(t.runner.calls().is_empty());
     let o = t.run(&["install", "dev"]);
-    assert!(o.out.contains("PROPEL_ENGINE is set"), "{}", o.out);
+    assert!(o.err.contains("PROPEL_ENGINE is set"), "{}", o.err);
 }
 
 #[test]
@@ -678,7 +679,7 @@ fn several_modules_at_once() {
     let t = published();
     // Every name is checked before anything is installed.
     let o = t.run(&["install", "dev", "host", "--yes"]);
-    assert_eq!(o.code, 5, "{o:?}");
+    assert_eq!(o.code, 14, "{o:?}");
     assert!(o.err.contains("Propel Host isn't available yet"), "{}", o.err);
     assert!(t.state().modules.is_empty() && t.runner.calls().is_empty());
     let o = t.run(&["install", "dev", "dev@0.1.0", "--yes", "--quiet"]);
@@ -701,7 +702,7 @@ fn locked_roots_and_invalid_names() {
     let t = published();
     let _held = crate::fsx::RootLock::acquire(&t.root().lock_file()).unwrap();
     let o = t.run(&["install", "dev"]);
-    assert_eq!(o.code, 2);
+    assert_eq!(o.code, 13);
     assert!(o.err.contains("another propel command"), "{}", o.err);
     let o = t.run(&["install", "nope"]);
     assert!(o.err.contains("no Propel module called \"nope\""), "{}", o.err);
@@ -751,6 +752,8 @@ fn reuses_an_intact_engine_copy() {
         global: &g,
         ui: crate::ui::Ui::new(
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            crate::ui::Style { color: false },
             crate::ui::Style { color: false },
             crate::ui::Mode::Human,
             false,

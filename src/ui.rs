@@ -10,13 +10,15 @@
 //!   the one trailing blank line before the shell prompt.
 //! - [`Spinner`]: braille frames every 80 ms in cyan with the message dim, on a terminal only;
 //!   elsewhere status updates degrade to plain lines, without cursor control.
-//! - `--quiet` drops the header, spinners and info lines and keeps warnings and errors;
-//!   `--json` prints nothing here (the command prints its one JSON object), but for progress:
-//!   a spinner's message and status lines go plain to stderr ([`Ui::with_progress`]).
+//! - What was asked for goes to stdout: the header, the answer ([`Ui::row`], [`Ui::info`],
+//!   [`Ui::status`]) and what was done ([`Ui::success`]). Progress, hints and warnings go to stderr.
+//! - `--quiet` keeps the answer, warnings and errors. `--json` prints nothing here (the command
+//!   prints its one JSON object) but warnings and progress (a spinner's message and status lines), plain,
+//!   and with `--quiet` only warnings.
 //! - [`Ui::cancelled`] is propel-dev's `  ⚠  Cancelled`; [`confirm_with`] asks as propel-dev's
 //!   `confirm`: `  question (Y/n): `, `(y/N)` when the default is no.
 //!
-//! Output goes to a [`Sink`] (stdout in production, a buffer in tests).
+//! Output goes to a [`Sink`] (stdout or stderr in production, a buffer in tests).
 
 use crate::error::Error;
 use clap::builder::styling::{AnsiColor, Color, Style as ClapStyle, Styles};
@@ -147,76 +149,60 @@ pub enum Mode {
     Human,
     Quiet,
     Json,
+    QuietJson,
 }
 
-/// A view on stdout: header, blocks of lines, trailing blank line.
+/// A view: what was asked for on stdout, everything else on stderr.
 pub struct Ui {
-    sink: Sink,
+    out: Sink,
+    err: Sink,
     pub style: Style,
+    err_style: Style,
     pub mode: Mode,
-    /// Stdout is a terminal: spinners animate.
+    /// Stderr is a terminal: spinners animate.
     tty: bool,
-    /// Where `--json` progress goes (stderr).
-    progress: Option<Sink>,
     need_sep: bool,
     view_closed: bool,
 }
 
 impl Ui {
-    pub fn new(sink: Sink, style: Style, mode: Mode, tty: bool) -> Ui {
+    /// `style` is stdout's, `err_style` stderr's.
+    pub fn new(out: Sink, err: Sink, style: Style, err_style: Style, mode: Mode, tty: bool) -> Ui {
         Ui {
-            sink,
+            out,
+            err,
             style,
+            err_style,
             mode,
             tty,
-            progress: None,
             need_sep: true,
             view_closed: false,
         }
-    }
-
-    /// Under `--json`, spinners print their message and status lines, uncolored, on `sink`.
-    pub fn with_progress(mut self, sink: Sink) -> Ui {
-        self.progress = Some(sink);
-        self
     }
 
     pub fn human(&self) -> bool {
         self.mode == Mode::Human
     }
 
-    fn raw(&mut self, line: &str) {
-        write(&self.sink, &format!("{line}\n"));
-    }
-
-    fn sep(&mut self) {
-        if self.need_sep {
+    /// The blank line before a block, on the stream its first line goes to.
+    fn sep(&mut self, sink: &Sink) {
+        if self.human() && self.need_sep {
             self.need_sep = false;
-            self.raw("");
+            write(sink, "\n");
         }
     }
 
-    /// A line of the current block (human mode).
-    fn emit(&mut self, line: String) {
-        if self.human() {
-            self.sep();
-            self.raw(&line);
-        }
-    }
-
-    /// A line kept under `--quiet` (warnings, errors).
-    fn emit_loud(&mut self, line: String) {
-        if self.mode != Mode::Json {
-            self.sep();
-            self.raw(&line);
+    /// A line of the current block on `sink`; with `--quiet` only when it is `loud`.
+    fn emit(&mut self, sink: Sink, loud: bool, line: &str) {
+        if self.human() || (loud && self.mode == Mode::Quiet) {
+            self.sep(&sink);
+            write(&sink, &format!("{line}\n"));
         }
     }
 
     pub fn header(&mut self, version: &str) {
         if self.human() {
-            let h = self.style.header(version);
-            self.raw("");
-            self.raw(&h);
+            write(&self.out, &format!("\n{}\n", self.style.header(version)));
             self.need_sep = true;
             self.view_closed = false;
         }
@@ -224,55 +210,46 @@ impl Ui {
 
     pub fn subtitle(&mut self, text: &str) {
         if self.human() {
-            let s = format!("  {}", self.style.label(text));
-            self.raw("");
-            self.raw(&s);
+            write(&self.out, &format!("\n  {}\n", self.style.label(text)));
             self.need_sep = true;
         }
     }
 
-    pub fn success(&mut self, msg: &str, took: Option<Duration>) {
-        let l = self.style.success(msg, took);
-        self.emit(l);
+    /// A line of the answer, as it is: kept under `--quiet`.
+    pub fn row(&mut self, line: &str) {
+        self.emit(self.out.clone(), true, line);
     }
 
-    pub fn error(&mut self, msg: &str) {
-        let l = self.style.error(msg);
-        self.emit_loud(l);
+    /// `label` and `value`, a line of the answer.
+    pub fn info(&mut self, label: &str, value: &str) {
+        self.row(&self.style.info(label, value));
+    }
+
+    /// A dim line of the answer.
+    pub fn status(&mut self, msg: &str) {
+        self.row(&self.style.status(msg));
+    }
+
+    /// What was done.
+    pub fn success(&mut self, msg: &str, took: Option<Duration>) {
+        self.emit(self.out.clone(), false, &self.style.success(msg, took));
+    }
+
+    /// What to do next, or what stays as it is.
+    pub fn hint(&mut self, msg: &str) {
+        self.emit(self.err.clone(), false, &self.err_style.status(msg));
     }
 
     pub fn warning(&mut self, msg: &str) {
-        let l = self.style.warning(msg);
-        self.emit_loud(l);
-    }
-
-    /// propel-dev's `  ⚠  Cancelled` (kept under `--quiet`).
-    pub fn cancelled(&mut self) {
-        let l = self.style.cancelled();
-        self.emit_loud(l);
-    }
-
-    pub fn info(&mut self, label: &str, value: &str) {
-        let l = self.style.info(label, value);
-        self.emit(l);
-    }
-
-    pub fn status(&mut self, msg: &str) {
-        let l = self.style.status(msg);
-        self.emit(l);
-    }
-
-    /// A dim line kept under `--quiet` (the detail under a warning or an error).
-    pub fn detail(&mut self, msg: &str) {
-        let l = self.style.status(msg);
-        self.emit_loud(l);
-    }
-
-    pub fn blank(&mut self) {
-        if self.human() {
-            self.sep();
-            self.raw("");
+        if matches!(self.mode, Mode::Json | Mode::QuietJson) {
+            write(&self.err, &format!("{}\n", Style { color: false }.warning(msg)));
         }
+        self.emit(self.err.clone(), true, &self.err_style.warning(msg));
+    }
+
+    /// propel-dev's `  ⚠  Cancelled`.
+    pub fn cancelled(&mut self) {
+        self.emit(self.err.clone(), true, &self.err_style.cancelled());
     }
 
     /// Ends the block: the next line is preceded by a blank line.
@@ -284,32 +261,27 @@ impl Ui {
     pub fn end_view(&mut self) {
         if self.human() && !self.view_closed {
             self.view_closed = true;
-            self.raw("");
+            write(&self.out, "\n");
         }
     }
 
-    /// A spinner with `message` until [`Spinner::finish`]: animated on a terminal, a plain
-    /// status line elsewhere, nothing under `--quiet`, plain lines on the progress sink (if
-    /// any) under `--json`.
+    /// A spinner with `message` until [`Spinner::finish`]: animated on a terminal, plain status
+    /// lines elsewhere (uncolored under `--json`), nothing under `--quiet`.
     pub fn spin(&mut self, message: &str) -> Spinner {
+        let sink = self.err.clone();
         match self.mode {
+            Mode::Quiet | Mode::QuietJson => Spinner::silent(),
             Mode::Human if self.tty => {
-                self.sep();
-                Spinner::live(self.sink.clone(), self.style, message)
+                self.sep(&sink);
+                Spinner::live(sink, self.err_style, message)
             }
-            Mode::Human => {
-                self.status(message);
-                Spinner::plain(self.sink.clone(), self.style)
+            _ => {
+                let color = self.human() && self.err_style.color;
+                let sp = Spinner::plain(sink.clone(), Style { color });
+                self.sep(&sink);
+                sp.substatus(message);
+                sp
             }
-            Mode::Json => match &self.progress {
-                Some(p) => {
-                    let plain = Style { color: false };
-                    write(p, &format!("{}\n", plain.status(message)));
-                    Spinner::plain(p.clone(), plain)
-                }
-                None => Spinner::silent(),
-            },
-            Mode::Quiet => Spinner::silent(),
         }
     }
 }
@@ -544,93 +516,88 @@ mod tests {
         assert_eq!(duration(Duration::from_secs(184)), "184.0s");
     }
 
-    #[test]
-    fn views_have_blocks_and_one_trailing_blank() {
-        let (b, s) = buf();
-        let mut ui = Ui::new(s, P, Mode::Human, false);
-        assert!(ui.human());
-        ui.header("0.1.0");
-        ui.success("one", None);
-        ui.info("k", "v");
-        ui.end_block();
-        ui.status("hint");
-        ui.blank();
-        ui.subtitle("Sub");
-        ui.warning("careful");
-        ui.detail("why");
-        ui.error("broke");
-        ui.cancelled();
-        ui.end_view();
-        ui.end_view();
-        assert_eq!(
-            text(&b),
-            "\n  ✈  Propel v0.1.0\n\n  ✓  one\n  ➜  k  v\n\n  hint\n\n\n  Sub\n\n  ⚠  careful\n  why\n  ✗  broke\n  ⚠  Cancelled\n\n"
-        );
+    /// A view and what it writes on stdout and stderr.
+    #[allow(clippy::type_complexity, reason = "the two buffers of one test")]
+    fn view(style: Style, mode: Mode, tty: bool) -> (Ui, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<u8>>>) {
+        let ((o, out), (e, err)) = (buf(), buf());
+        (Ui::new(out, err, style, style, mode, tty), o, e)
     }
 
-    #[test]
-    fn quiet_keeps_warnings_and_errors() {
-        let (b, s) = buf();
-        let mut ui = Ui::new(s, P, Mode::Quiet, false);
+    /// Everything a view can print.
+    fn all_lines(ui: &mut Ui) {
         ui.header("0.1.0");
-        ui.subtitle("x");
+        ui.spin("working").finish();
         ui.success("one", None);
         ui.info("k", "v");
         ui.status("s");
-        ui.blank();
-        ui.warning("w");
-        ui.error("e");
-        ui.spin("working").finish();
+        ui.end_block();
+        ui.subtitle("Sub");
+        ui.row("  row");
+        ui.warning("careful");
+        ui.hint("next");
+        ui.cancelled();
         ui.end_view();
-        assert_eq!(text(&b), "\n  ⚠  w\n  ✗  e\n");
+        ui.end_view();
     }
 
     #[test]
-    fn json_prints_nothing() {
-        let (b, s) = buf();
-        let mut ui = Ui::new(s, P, Mode::Json, true);
-        ui.header("0.1.0");
-        ui.warning("w");
-        ui.error("e");
-        let sp = ui.spin("x");
-        sp.substatus("y");
-        sp.finish();
-        ui.end_view();
-        assert_eq!(text(&b), "");
-        // With a progress sink, spinners print there, uncolored.
-        let (b, s) = buf();
-        let (pb, ps) = buf();
-        let mut ui = Ui::new(s, C, Mode::Json, true).with_progress(ps);
+    fn the_answer_goes_to_stdout_and_the_rest_to_stderr() {
+        let (mut ui, o, e) = view(P, Mode::Human, false);
+        assert!(ui.human());
+        all_lines(&mut ui);
+        assert_eq!(
+            text(&o),
+            "\n  ✈  Propel v0.1.0\n  ✓  one\n  ➜  k  v\n  s\n\n  Sub\n\n  row\n\n"
+        );
+        assert_eq!(text(&e), "\n  working\n  ⚠  careful\n  next\n  ⚠  Cancelled\n");
+    }
+
+    #[test]
+    fn quiet_keeps_the_answer_and_warnings() {
+        let (mut ui, o, e) = view(P, Mode::Quiet, true);
+        all_lines(&mut ui);
+        assert_eq!(text(&o), "  ➜  k  v\n  s\n  row\n");
+        assert_eq!(text(&e), "  ⚠  careful\n  ⚠  Cancelled\n");
+    }
+
+    #[test]
+    fn json_prints_only_plain_warnings_and_progress() {
+        let (mut ui, o, e) = view(C, Mode::Json, true);
+        all_lines(&mut ui);
         let sp = ui.spin("Setting up");
         sp.substatus("step");
         sp.finish();
-        ui.warning("w");
-        assert_eq!(text(&b), "");
-        assert_eq!(text(&pb), "  Setting up\n  step\n");
+        assert_eq!(text(&o), "");
+        assert_eq!(text(&e), "  working\n  ⚠  careful\n  Setting up\n  step\n");
+
+        let (mut ui, o, e) = view(C, Mode::QuietJson, true);
+        all_lines(&mut ui);
+        ui.spin("Setting up").finish();
+        assert_eq!((text(&o), text(&e)), (String::new(), "  ⚠  careful\n".into()));
     }
 
     #[test]
     fn plain_spinner_degrades_to_lines() {
-        let (b, s) = buf();
-        let mut ui = Ui::new(s, P, Mode::Human, false);
+        let (mut ui, o, e) = view(P, Mode::Human, false);
         let sp = ui.spin("Installing");
         sp.substatus("step one");
         sp.substatus("  ");
         sp.finish();
-        let t = text(&b);
-        assert_eq!(t, "\n  Installing\n  step one\n");
-        assert!(!t.contains('\r'));
+        assert_eq!(
+            (text(&o), text(&e)),
+            (String::new(), "\n  Installing\n  step one\n".into())
+        );
     }
 
     #[test]
     fn live_spinner_animates_and_clears() {
-        let (b, s) = buf();
-        let mut ui = Ui::new(s, C, Mode::Human, true);
+        let (mut ui, o, e) = view(C, Mode::Human, true);
         let sp = ui.spin("Downloading");
         sp.substatus(&"x".repeat(100));
         std::thread::sleep(Duration::from_millis(250));
         sp.finish();
-        let t = text(&b);
+        assert_eq!(text(&o), "");
+        let t = text(&e);
         assert!(
             t.starts_with("\n\x1b[?25l\r\x1b[2K  \x1b[36m⠋\x1b[0m  \x1b[2mDownloading\x1b[0m"),
             "{t:?}"

@@ -8,7 +8,7 @@
 //!    an active engine of API `A` at or above the minimum stays, so a module install never
 //!    churns `assets_hash` (and with it every cached snapshot). Otherwise the latest engine
 //!    release is fetched; it must speak `A` and meet the minimum, or the install is refused.
-//! 3. [`plan`] with [`Policy::Newest`] (bare `propel update`, `propel update engine`): the latest
+//! 3. [`plan`] with [`Policy::Newest`] (bare `propel update`, `propel update runtime`): the latest
 //!    release, when it is newer and still fits.
 //! 4. [`rollback`]: after a failed activation the previous engine becomes active again.
 //!
@@ -256,7 +256,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(p, Plan::Install(eng("0.2.3", 1)));
-        // No modules at all (update engine on a bare install).
+        // No modules at all (update runtime on a bare install).
         let p = plan(None, None, Policy::Newest, &mut || Ok(eng("0.2.3", 1))).unwrap();
         assert_eq!(p, Plan::Install(eng("0.2.3", 1)));
     }

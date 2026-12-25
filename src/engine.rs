@@ -4,9 +4,9 @@
 //! [`Runner`](crate::process::Runner): the result is one JSON object on stdout, progress lines
 //! on stderr (streamed to the caller), a failure the engine's error body on stderr.
 //!
-//! Users never see the engine: an engine error is relayed with its code (and so its exit code),
+//! Users never see the engine: an engine error is relayed with its code (`propel`'s exit code for it),
 //! but its message and remedy are rewritten into `propel` terms by [`translate`] (`propel-engine
-//! setup` → `propel update engine`, `propel-engine vm config` → `propel config`, …), and any
+//! setup` → `propel update runtime`, `propel-engine vm config` → `propel config`, …), and any
 //! other mention of `propel-engine` becomes "the Propel runtime". Every string in the error's
 //! `details` is translated too (`--json` prints them), and `--verbose` adds the engine's error
 //! code as a detail line. Through `sudo`, the engine's path follows `--`, so no path is read
@@ -15,7 +15,7 @@
 //! (paths.rs), which a new shell's environment doesn't say.
 
 use crate::ctx::{Ctx, Os};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, code};
 use crate::process::{Cmd, Output};
 use serde::Deserialize;
 use serde_json::Value;
@@ -51,22 +51,25 @@ pub struct VersionInfo {
     pub api: u32,
 }
 
+/// What to do about a runtime that doesn't answer.
+pub const DOCTOR: &str = "Run 'propel doctor' to see what is wrong";
+
 /// Engine commands mapped to what a user runs instead, longest first.
 const COMMANDS: &[(&str, &str)] = &[
     ("propel-engine vm config", "propel config"),
-    ("propel-engine vm upgrade", "propel update engine"),
+    ("propel-engine vm upgrade", "propel update runtime"),
     ("propel-engine vm destroy", "propel uninstall --all"),
     ("propel-engine vm start", "propel doctor"),
     ("propel-engine vm status", "propel doctor"),
     ("propel-engine vm stop", "propel doctor"),
-    ("propel-engine setup", "propel update engine"),
+    ("propel-engine setup", "propel update runtime"),
     ("propel-engine uninstall", "propel uninstall --all"),
     ("propel-engine doctor", "propel doctor"),
     ("propel-engine version", "propel version"),
     ("propel-engine kill", "stop your running Propel servers"),
     ("propel vm config", "propel config"),
     ("propel vm", "propel doctor"),
-    ("propel setup", "propel update engine"),
+    ("propel setup", "propel update runtime"),
 ];
 
 /// The engine's subcommands: `propel-engine <one of these>` is a command line, not a sentence
@@ -206,7 +209,7 @@ impl<'a> Engine<'a> {
                     "the Propel runtime ({}) can't be run: {e}",
                     self.path.display()
                 ))
-                .with_hint("Reinstall it: 'propel update engine'")
+                .with_hint("Reinstall it: 'propel update runtime'")
             })
     }
 
@@ -281,6 +284,23 @@ impl<'a> Engine<'a> {
         self.call(&args, progress)
     }
 
+    /// Whether it runs in a VM of its own, as on Windows and, before 0.4, on macOS: one that
+    /// doesn't has no `vm` commands. Its version doesn't tell: a build of an unreleased one has the
+    /// number of the last release.
+    pub fn in_vm(&self) -> Result<bool> {
+        let o = self.run(&["vm", "config", "--json"], &mut |_| {})?;
+        if o.success() {
+            return Ok(true);
+        }
+        let e = self.relay(&o);
+        match e.code.as_str() {
+            code::ENV_UNSUPPORTED => Ok(false),
+            // The VM isn't made yet.
+            code::NOT_FOUND => Ok(true),
+            _ => Err(e),
+        }
+    }
+
     /// The error a failed run reported (its JSON body, translated), else its stderr.
     fn relay(&self, o: &Output) -> Error {
         let text = o.stderr_str();
@@ -297,9 +317,9 @@ impl<'a> Engine<'a> {
             for l in tail.iter().skip(tail.len().saturating_sub(5)) {
                 e = e.with_detail(translate(l));
             }
-            return e.with_hint("Run 'propel doctor'");
+            return e.with_hint(DOCTOR);
         };
-        let code = b["code"].as_str().unwrap_or(crate::error::code::INTERNAL);
+        let code = b["code"].as_str().unwrap_or(code::INTERNAL);
         let message = b["message"].as_str().unwrap_or("the Propel runtime failed");
         let details = translate_value(b.get("details").cloned().unwrap_or(Value::Null));
         let mut e = Error::new(code, translate(message)).with_details(details.clone());
@@ -307,9 +327,11 @@ impl<'a> Engine<'a> {
             .iter()
             .find_map(|k| details.get(*k).and_then(Value::as_str))
             .or_else(|| b.get("hint").and_then(Value::as_str));
-        if let Some(r) = remedy {
-            e = e.with_hint(translate(r));
-        }
+        e.hint = remedy.map(translate).or_else(|| match code {
+            code::DAEMON_UNREACHABLE => Some(DOCTOR.to_owned()),
+            code::VERSION_MISMATCH => Some("Run 'propel update'".to_owned()),
+            _ => None,
+        });
         if self.verbose {
             e = e.with_detail(format!("the Propel runtime's error: {code}"));
         }
@@ -339,7 +361,10 @@ mod tests {
 
     #[test]
     fn translates_engine_commands() {
-        assert_eq!(translate("sudo propel-engine setup --ci"), "propel update engine");
+        assert_eq!(
+            translate("sudo propel-engine setup --ci"),
+            "propel update runtime"
+        );
         assert_eq!(
             translate("propel-engine vm config --idle-timeout 1h"),
             "propel config"
@@ -350,7 +375,7 @@ mod tests {
         );
         assert_eq!(translate("propel-engine debug bundle"), "propel doctor");
         assert_eq!(translate("propel vm upgrade"), "propel doctor");
-        assert_eq!(translate("propel setup"), "propel update engine");
+        assert_eq!(translate("propel setup"), "propel update runtime");
         assert_eq!(
             translate(
                 "propel runs 2 instances; let them finish or `propel-engine kill --all`, then this again"
@@ -359,7 +384,7 @@ mod tests {
         );
         assert_eq!(
             translate("nothing set up (`propel-engine setup` first)"),
-            "nothing set up (`propel update engine` first)"
+            "nothing set up (`propel update runtime` first)"
         );
         assert_eq!(translate("keep `ls -la` as is"), "keep `ls -la` as is");
         assert_eq!(
@@ -440,15 +465,15 @@ mod tests {
             .setup(true, &mut |l| lines.push(l.to_owned()))
             .unwrap_err();
         assert_eq!(e.code, "env_unsupported");
-        assert_eq!(e.exit_code(), 8);
-        assert_eq!(e.message, "KVM is missing: run `propel update engine`");
-        assert_eq!(e.hint.as_deref(), Some("propel update engine"));
+        assert_eq!(e.exit_code(), 13);
+        assert_eq!(e.message, "KVM is missing: run `propel update runtime`");
+        assert_eq!(e.hint.as_deref(), Some("propel update runtime"));
         assert_eq!(e.detail, ["the Propel runtime's error: env_unsupported"]);
         assert_eq!(
             *e.details,
             serde_json::json!({
-                "remedy": "propel update engine",
-                "id": "propel (run `propel update engine` first)",
+                "remedy": "propel update runtime",
+                "id": "propel (run `propel update runtime` first)",
                 "dependents": ["propel doctor", 3],
                 "n": 2,
             })
@@ -460,6 +485,25 @@ mod tests {
         );
         assert_eq!(lines, ["progress one"]);
         assert_eq!(t.runner.calls()[0].args, ["setup", "--json", "--ci"]);
+    }
+
+    #[test]
+    fn a_common_error_without_a_remedy_gets_the_contracts_line() {
+        for (code, hint) in [
+            (
+                "daemon_unreachable",
+                Some("Run 'propel doctor' to see what is wrong"),
+            ),
+            ("version_mismatch", Some("Run 'propel update'")),
+            ("not_found", None),
+        ] {
+            let t = TestEnv::new();
+            t.runner.on_engine("version", move |_| {
+                Output::failed(3, format!(r#"{{"error":{{"code":"{code}","message":"x"}}}}"#))
+            });
+            let e = Engine::new(&t.ctx(), Path::new("/e")).version().unwrap_err();
+            assert_eq!((e.code.as_ref(), e.hint.as_deref()), (code, hint));
+        }
     }
 
     #[test]
