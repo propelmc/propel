@@ -24,6 +24,7 @@ pub mod code {
     pub const TIMEOUT: &str = "timeout";
     pub const NOT_FOUND: &str = "not_found";
     pub const IN_USE: &str = "in_use";
+    pub const FLUSH_FAILED: &str = "flush_failed";
     pub const ENV_UNSUPPORTED: &str = "env_unsupported";
     pub const DOWNLOAD_FAILED: &str = "download_failed";
     /// `propel`'s own: the user declined a question.
@@ -154,6 +155,15 @@ impl Error {
 
     pub fn with_details(mut self, details: Value) -> Error {
         self.details = Box::new(details);
+        self
+    }
+
+    /// Adds `key` to its details.
+    pub fn with_field(mut self, key: &str, value: Value) -> Error {
+        if !self.details.is_object() {
+            *self.details = Value::Object(serde_json::Map::new());
+        }
+        self.details[key] = value;
         self
     }
 

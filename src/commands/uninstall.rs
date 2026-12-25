@@ -86,7 +86,7 @@ fn remove_runtime(r: &mut Run, txn: &mut Txn, force: bool, kept: &mut Vec<String
         sp.finish();
         res.map_err(|e| match e.code.as_str() {
             code::IN_USE => Error::new(&e.code, "Propel servers are still running")
-                .with_hint("Stop them first, or run this again with --force to stop them")
+                .with_hint("'propel status' shows them. Stop them, or run this again with --force")
                 .with_details(*e.details),
             code::DAEMON_UNREACHABLE => Error::new(
                 &e.code,
@@ -211,7 +211,11 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
     };
     let last = a.all || targets.len() == txn.state.modules.len();
     r.ui.header(&ctx.version);
-    if last && let Some(l) = old_vm::goes(ctx, &txn.state) {
+    // Without an answer the runtime stays.
+    if last
+        && (a.yes || r.can_ask())
+        && let Some(l) = old_vm::goes(ctx, &txn.state)
+    {
         r.ui.warning(&l);
     }
     // Asked before anything is removed.

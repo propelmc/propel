@@ -378,7 +378,9 @@ fn run_setup(r: &mut Run, exe: &Path, sudo: bool, first: bool) -> Result<Value> 
     let report = res?;
     r.ui.success("Propel runtime set up", Some(t0.elapsed()));
     if report.pointer("/system/restart_pending") == Some(&Value::Bool(true)) {
-        r.ui.warning("Propel's service switches to the new runtime once its running servers stop");
+        r.ui.warning(
+            "Propel's service switches to the new runtime once its servers stop: 'propel status' shows them",
+        );
     }
     Ok(report)
 }
@@ -551,6 +553,8 @@ impl ModuleReport {
             "version": self.version,
             "previous": self.previous,
             "unchanged": self.unchanged,
+            "runtime": self.engine.json(),
+            // Its name before.
             "engine": self.engine.json(),
         })
     }

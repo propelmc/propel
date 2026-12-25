@@ -21,10 +21,16 @@ pub const NO_MODULES: &str = "No modules installed yet. Run 'propel install dev'
 pub const RUN_ABOUT: &str = "Run a disposable server (short for 'propel box run')";
 
 /// The built-in commands with their one-line descriptions, in the order they are listed.
-pub const PLATFORM: [(&str, &str); 6] = [
+pub const PLATFORM: [(&str, &str); 9] = [
     ("install", "Install a Propel module"),
     ("update", "Update Propel, its modules and its runtime"),
     ("uninstall", "Remove a Propel module"),
+    (
+        "status",
+        "Show what is running, and what Propel keeps on the disk",
+    ),
+    ("stop", "Stop servers"),
+    ("prune", "Free disk space"),
     ("config", "Show or change Propel's settings"),
     ("doctor", "Check that Propel is ready to run"),
     ("version", "Show the versions of Propel and its modules"),
@@ -76,11 +82,20 @@ pub enum Cmd {
     #[command(about = PLATFORM[2].1)]
     Uninstall(UninstallArgs),
     #[command(about = PLATFORM[3].1)]
-    Config(ConfigArgs),
+    Status,
     #[command(about = PLATFORM[4].1)]
-    Doctor,
+    Stop(StopArgs),
     #[command(about = PLATFORM[5].1)]
+    Prune(PruneArgs),
+    #[command(about = PLATFORM[6].1)]
+    Config(ConfigArgs),
+    #[command(about = PLATFORM[7].1)]
+    Doctor,
+    #[command(about = PLATFORM[8].1)]
     Version,
+    /// Look at the Propel runtime's log, or stop it, when something is wrong with it
+    #[command(subcommand)]
+    Runtime(RuntimeCmd),
     /// Print the help of a command
     Help {
         #[arg(value_name = "COMMAND")]
@@ -88,6 +103,46 @@ pub enum Cmd {
     },
     #[command(external_subcommand)]
     External(Vec<OsString>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct StopArgs {
+    /// The server to stop, as 'propel status' names it
+    #[arg(value_name = "NAME", required_unless_present = "all", conflicts_with = "all")]
+    pub name: Option<String>,
+    /// Stop every server of Propel's modules; those of other programs stay
+    #[arg(long)]
+    pub all: bool,
+    /// Don't ask
+    #[arg(long, short)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct PruneArgs {
+    /// Remove also the snapshots that still work: the next server is slower, as its snapshot is made again
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// Not in `--help`: for trouble, when `propel doctor` or a hint names it.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RuntimeCmd {
+    /// Show the Propel runtime's log
+    Logs {
+        /// Go on with new lines, until Ctrl-C
+        #[arg(long, short)]
+        follow: bool,
+        /// Only the last N lines
+        #[arg(long, value_name = "N", default_value_t = 200)]
+        tail: u32,
+    },
+    /// Stop the Propel runtime with all its servers; it starts again when it is needed
+    Stop {
+        /// Stop it also while servers run, without asking
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -225,6 +280,14 @@ mod tests {
         Cli::command().version("0.1.0").debug_assert();
     }
 
+    /// No module can take the name of one of `propel`'s own commands.
+    #[test]
+    fn every_command_is_reserved() {
+        for c in Cli::command().get_subcommands() {
+            assert!(dispatch::BUILTINS.contains(&c.get_name()), "{}", c.get_name());
+        }
+    }
+
     #[test]
     fn help_without_modules() {
         let t = TestEnv::new();
@@ -240,6 +303,8 @@ mod tests {
         );
         assert!(o.out.contains("Options:\n      --json"));
         assert!(!o.out.contains("engine"));
+        // For trouble only: a hint names it.
+        assert!(!o.out.contains("\n  runtime "), "{}", o.out);
         // `help` is the same.
         assert_eq!(t.run(&["help"]).out, o.out);
     }
@@ -320,7 +385,7 @@ mod tests {
         assert_eq!(
             o.out,
             format!(
-                "\n  ✈  Propel v0.1.0\n\n  {NO_MODULES}\n\n  ➜  install  Install a Propel module\n  ➜  update  Update Propel, its modules and its runtime\n  ➜  uninstall  Remove a Propel module\n  ➜  config  Show or change Propel's settings\n  ➜  doctor  Check that Propel is ready to run\n  ➜  version  Show the versions of Propel and its modules\n\n"
+                "\n  ✈  Propel v0.1.0\n\n  {NO_MODULES}\n\n  ➜  install  Install a Propel module\n  ➜  update  Update Propel, its modules and its runtime\n  ➜  uninstall  Remove a Propel module\n  ➜  status  Show what is running, and what Propel keeps on the disk\n  ➜  stop  Stop servers\n  ➜  prune  Free disk space\n  ➜  config  Show or change Propel's settings\n  ➜  doctor  Check that Propel is ready to run\n  ➜  version  Show the versions of Propel and its modules\n\n"
             )
         );
         assert_eq!(o.err, "\n  Run 'propel --help' for the options\n");

@@ -391,11 +391,14 @@ pub fn run(r: &mut Run, a: &UpdateArgs) -> Result<u8> {
         r.ui.warning(&l);
     }
     if r.global.json {
+        let runtime = engine.as_ref().map(install::EngineStep::json);
         r.json(&json!({
             "schema": "propel.update/v1",
             "check": false,
             "modules": modules.iter().map(install::ModuleReport::json).collect::<Vec<_>>(),
-            "engine": engine.as_ref().map(install::EngineStep::json),
+            "runtime": runtime,
+            // Its name before.
+            "engine": runtime,
             "cli": cli,
         }));
     } else {

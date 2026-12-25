@@ -295,6 +295,7 @@ fn upgrades_when_required_and_keeps_one_previous() {
         (m["name"].as_str(), m["version"].as_str()),
         (Some("dev"), Some("0.2.0"))
     );
+    assert_eq!(m["runtime"], m["engine"]);
     assert_eq!(m["engine"]["changed"], true);
     assert_eq!(m["engine"]["version"], "0.3.0");
     assert_eq!(m["engine"]["previous"], "0.2.0");
@@ -653,7 +654,7 @@ fn restart_pending_is_a_warning() {
     assert_eq!(o.code, 0);
     assert!(
         o.err
-            .contains("⚠  Propel's service switches to the new runtime once its running servers stop"),
+            .contains("⚠  Propel's service switches to the new runtime once its servers stop: 'propel status' shows them"),
         "{}",
         o.err
     );

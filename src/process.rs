@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,8 @@ pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub timed_out: bool,
+    /// Of a [`Cmd::inherit`] child: it ended because nobody read its output any more (`| head`).
+    pub reader_left: bool,
 }
 
 impl Output {
@@ -145,9 +148,17 @@ impl Runner for RealRunner {
             };
         }
         if cmd.inherit {
-            let s = c.status()?;
+            let mut child = known_child(&mut c)?;
+            let s = child.wait();
+            CHILD.store(0, Ordering::SeqCst);
+            let s = s?;
+            #[cfg(unix)]
+            let reader_left = std::os::unix::process::ExitStatusExt::signal(&s) == Some(libc::SIGPIPE);
+            #[cfg(not(unix))]
+            let reader_left = false;
             return Ok(Output {
                 code: s.code(),
+                reader_left,
                 ..Output::default()
             });
         }
@@ -228,8 +239,95 @@ impl Runner for RealRunner {
             stdout,
             stderr,
             timed_out,
+            reader_left: false,
         })
     }
+}
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// The [`Cmd::inherit`] child that runs now; 0 without one.
+static CHILD: AtomicU32 = AtomicU32::new(0);
+/// A SIGTERM came while there was no [`CHILD`].
+#[cfg(unix)]
+static TERMINATED: AtomicBool = AtomicBool::new(false);
+
+/// Starts `c` as [`CHILD`]. A SIGTERM on the way ends it as soon as it is known.
+fn known_child(c: &mut Command) -> std::io::Result<std::process::Child> {
+    let child = c.spawn()?;
+    CHILD.store(child.id(), Ordering::SeqCst);
+    #[cfg(unix)]
+    if TERMINATED.load(Ordering::SeqCst) {
+        end_both(libc::SIGTERM);
+    }
+    Ok(child)
+}
+
+/// The handler of [`take_child_along`].
+#[cfg(unix)]
+extern "C" fn end_both(signal: libc::c_int) {
+    let child = CHILD.load(Ordering::SeqCst);
+    if child == 0 {
+        TERMINATED.store(true, Ordering::SeqCst);
+        return;
+    }
+    // SAFETY: all three may be called in a handler, and `child` hasn't been waited for.
+    unsafe {
+        libc::kill(child as libc::pid_t, signal);
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
+}
+
+/// For a command that only waits for its [`Cmd::inherit`] child: from here on a SIGTERM ends that child too.
+/// Ctrl-C reaches both anyway, but a SIGTERM is for one process, and the child would go on without this one.
+pub fn take_child_along() {
+    #[cfg(unix)]
+    // SAFETY: the handler does only what a handler may, and lives as long as the program.
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            end_both as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
+    }
+}
+
+/// From here on a Ctrl-C is for the child that has this terminal: this process outlives it, to say how it
+/// went ([`interrupted`]). Not ignored, which a child would inherit.
+pub fn leave_interrupts() {
+    #[cfg(unix)]
+    {
+        extern "C" fn noted(_: libc::c_int) {
+            INTERRUPTED.store(true, Ordering::Relaxed);
+        }
+        // SAFETY: the handler only stores to an atomic, and lives as long as the program.
+        unsafe {
+            libc::signal(
+                libc::SIGINT,
+                noted as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32)
+            -> i32;
+        }
+        unsafe extern "system" fn noted(_: u32) -> i32 {
+            INTERRUPTED.store(true, Ordering::Relaxed);
+            1
+        }
+        // SAFETY: as above.
+        unsafe {
+            SetConsoleCtrlHandler(Some(noted), 1);
+        }
+    }
+}
+
+/// Whether a Ctrl-C came since [`leave_interrupts`].
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]

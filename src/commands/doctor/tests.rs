@@ -116,6 +116,22 @@ fn warnings_and_failures() {
     assert!(o.out.contains("couldn't run"), "{}", o.out);
 }
 
+/// The one thing that ends a runtime that hangs is named where people are sent for it.
+#[test]
+fn a_runtime_that_hangs_can_be_stopped() {
+    let t = healthy();
+    t.hanging();
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 1, "{o:?}");
+    assert!(
+        o.out
+            .contains("doesn't answer\n  propel runtime stop (it starts again"),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("'propel runtime logs'"), "{}", o.out);
+}
+
 /// A row's further lines stand under its title.
 #[test]
 fn a_row_of_several_lines_is_aligned() {
@@ -262,10 +278,8 @@ fn module_checks_that_go_wrong() {
     module_says(
         &t,
         Output {
-            code: None,
-            stdout: vec![],
-            stderr: vec![],
             timed_out: true,
+            ..Output::default()
         },
     );
     let m = find(&rows(&t, &[]), "module:dev", "doctor").clone();
@@ -283,7 +297,7 @@ fn module_checks_that_go_wrong() {
             code: None,
             stdout: b"{}".to_vec(),
             stderr: vec![],
-            timed_out: false,
+            ..Output::default()
         },
     );
     assert_eq!(

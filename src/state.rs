@@ -214,12 +214,36 @@ pub fn rfc3339(t: u64) -> String {
     )
 }
 
+/// The seconds since the Unix epoch at `t`, an RFC 3339 time in UTC (fractions of a second don't count).
+pub fn parse_rfc3339(t: &str) -> Option<u64> {
+    let t = t.strip_suffix('Z')?;
+    let (date, time) = t.split_once('T')?;
+    let numbers = |s: &str, by| -> Option<Vec<i64>> { s.split(by).map(|n| n.parse().ok()).collect() };
+    let [y, m, d] = numbers(date, '-')?[..] else {
+        return None;
+    };
+    let [hour, min, sec] = numbers(time.split('.').next()?, ':')?[..] else {
+        return None;
+    };
+    // The inverse of the above: days_from_civil.
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + min * 60 + sec).ok()
+}
+
+/// Now, in seconds since the Unix epoch.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Now, as [`rfc3339`].
 pub fn now_rfc3339() -> String {
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    rfc3339(t)
+    rfc3339(now())
 }
 
 #[cfg(test)]
@@ -394,6 +418,19 @@ mod tests {
         assert_eq!(rfc3339(1_797_519_600), "2026-12-17T15:00:00Z");
         assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(rfc3339(4_107_542_399), "2100-02-28T23:59:59Z");
+        for t in [0, 951_782_400, 1_797_519_600, 4_107_542_399] {
+            assert_eq!(parse_rfc3339(&rfc3339(t)), Some(t));
+        }
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:09.25Z"), Some(9));
+        for bad in [
+            "",
+            "1970-01-01",
+            "1970-01T00:00:00Z",
+            "1970-01-01T00:00Z",
+            "1970-01-01T00:00:00+02:00",
+        ] {
+            assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
         assert_eq!(now_rfc3339().len(), 20);
     }
 }

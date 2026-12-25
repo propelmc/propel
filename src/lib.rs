@@ -22,6 +22,7 @@ pub mod old_vm;
 pub mod paths;
 pub mod process;
 pub mod profiles;
+pub mod servers;
 pub mod solver;
 pub mod state;
 #[cfg(any(test, feature = "testkit"))]
@@ -107,6 +108,10 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
         Some(Cmd::Uninstall(a)) => commands::uninstall::run(&mut r, a),
         Some(Cmd::Config(a)) => commands::config::run(&mut r, a, &state),
         Some(Cmd::Doctor) => commands::doctor::run(&mut r, &state),
+        Some(Cmd::Status) => commands::status::run(&mut r, &state),
+        Some(Cmd::Stop(a)) => commands::stop::run(&mut r, a, &state),
+        Some(Cmd::Prune(a)) => commands::prune::run(&mut r, a, &state),
+        Some(Cmd::Runtime(c)) => commands::runtime::run(&mut r, c, &state),
         Some(Cmd::Version) => commands::version::run(&mut r, &state),
     };
     match result {
@@ -143,12 +148,11 @@ fn clap_error(ctx: &Ctx, e: &clap::Error, args: &[OsString], out: &Sink, err: &S
         }
         _ => {
             if args.iter().any(|a| a == "--json") {
-                let first = e.render().to_string();
-                let msg = first
-                    .lines()
-                    .next()
-                    .unwrap_or("invalid arguments")
-                    .trim_start_matches("error: ");
+                // Its first paragraph: the sentence, and beneath it the arguments that it is about.
+                let text = e.render().to_string();
+                let first = text.lines().map(str::trim).take_while(|l| !l.is_empty());
+                let msg = first.collect::<Vec<_>>().join(" ");
+                let msg = msg.trim_start_matches("error: ");
                 ui::print_error(
                     err,
                     Style { color: false },
@@ -181,7 +185,10 @@ mod tests {
         assert_eq!(o.code, 14);
         let v = o.err_json();
         assert_eq!(v["error"]["code"], "invalid_argument");
-        assert!(v["error"]["message"].as_str().unwrap().contains("required"));
+        assert_eq!(
+            v["error"]["message"],
+            "the following required arguments were not provided: <MODULE[@VERSION]>..."
+        );
         let o = t.run(&["config", "--idle-timeout"]);
         assert_eq!(o.code, 14);
         // Nothing to answer with isn't an empty answer.

@@ -1,6 +1,7 @@
 //! A client of `propel-engine`'s stable machine CLI (`docs/api-v1.md` "Machine CLI"):
 //! `connect --json [--no-start]`, `setup --json [--ci]`, `uninstall [--force] [--purge] --json`,
-//! `doctor --json`, `version --json` and `vm config --json`. Each runs to completion through the
+//! `doctor --json`, `version --json` and `vm config --json`, and of `ls`, `kill` and `snapshots`, whose
+//! `--json` is what its HTTP API answers (servers.rs). Each runs to completion through the
 //! [`Runner`](crate::process::Runner): the result is one JSON object on stdout, progress lines
 //! on stderr (streamed to the caller), a failure the engine's error body on stderr.
 //!
@@ -21,6 +22,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// `connect --json`'s answer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -51,6 +53,8 @@ pub struct VersionInfo {
     pub api: u32,
 }
 
+/// What is wrong with one that let its time run out ([`Engine::within`]).
+pub const HANGS: &str = "the Propel runtime doesn't answer";
 /// What to do about a runtime that doesn't answer.
 pub const DOCTOR: &str = "Run 'propel doctor' to see what is wrong";
 
@@ -61,12 +65,15 @@ const COMMANDS: &[(&str, &str)] = &[
     ("propel-engine vm destroy", "propel uninstall --all"),
     ("propel-engine vm start", "propel doctor"),
     ("propel-engine vm status", "propel doctor"),
-    ("propel-engine vm stop", "propel doctor"),
+    ("propel-engine vm stop", "propel runtime stop"),
     ("propel-engine setup", "propel update runtime"),
     ("propel-engine uninstall", "propel uninstall --all"),
     ("propel-engine doctor", "propel doctor"),
     ("propel-engine version", "propel version"),
-    ("propel-engine kill", "stop your running Propel servers"),
+    ("propel-engine kill", "propel stop --all"),
+    ("propel-engine ls", "propel status"),
+    ("propel-engine snapshots ls", "propel status"),
+    ("propel-engine snapshots prune", "propel prune"),
     ("propel vm config", "propel config"),
     ("propel vm", "propel doctor"),
     ("propel setup", "propel update runtime"),
@@ -144,6 +151,7 @@ pub struct Engine<'a> {
     sudo: bool,
     host: Option<String>,
     verbose: bool,
+    limit: Option<Duration>,
 }
 
 impl<'a> Engine<'a> {
@@ -154,6 +162,7 @@ impl<'a> Engine<'a> {
             sudo: false,
             host: None,
             verbose: false,
+            limit: None,
         }
     }
 
@@ -166,6 +175,13 @@ impl<'a> Engine<'a> {
     /// The daemon `--host` names (`PROPEL_HOST` for the engine).
     pub fn host(mut self, host: Option<&str>) -> Engine<'a> {
         self.host = host.map(str::to_owned);
+        self
+    }
+
+    /// Ends a command that takes longer than `limit`, as one of a daemon that hangs. By itself the
+    /// engine waits minutes for it.
+    pub fn within(mut self, limit: Duration) -> Engine<'a> {
+        self.limit = Some(limit);
         self
     }
 
@@ -192,12 +208,14 @@ impl<'a> Engine<'a> {
         if let Some(h) = &self.host {
             c = c.env("PROPEL_HOST", Some(h.into()));
         }
+        c.timeout = self.limit;
         Ok(c)
     }
 
     fn run(&self, args: &[&str], progress: &mut dyn FnMut(&str)) -> Result<Output> {
         let c = self.cmd(args)?;
-        self.ctx
+        let o = self
+            .ctx
             .runner
             .run(&c, &mut |l| {
                 if !is_error_line(l) {
@@ -210,7 +228,11 @@ impl<'a> Engine<'a> {
                     self.path.display()
                 ))
                 .with_hint("Reinstall it: 'propel update runtime'")
-            })
+            })?;
+        if o.timed_out {
+            return Err(Error::new(code::DAEMON_UNREACHABLE, HANGS).with_hint(DOCTOR));
+        }
+        Ok(o)
     }
 
     /// Runs `args` and returns its JSON result, or the relayed error.
@@ -227,7 +249,8 @@ impl<'a> Engine<'a> {
         })
     }
 
-    fn typed<T: serde::de::DeserializeOwned>(
+    /// [`Engine::call`], read as a `T`.
+    pub fn typed<T: serde::de::DeserializeOwned>(
         &self,
         args: &[&str],
         progress: &mut dyn FnMut(&str),
@@ -239,6 +262,11 @@ impl<'a> Engine<'a> {
                 args.join(" ")
             ))
         })
+    }
+
+    /// Starts the daemon if it sleeps.
+    pub fn connect(&self) -> Result<Connect> {
+        self.typed(&["connect", "--json"], &mut |_| {})
     }
 
     pub fn connect_no_start(&self) -> Result<Connect> {
@@ -380,7 +408,7 @@ mod tests {
             translate(
                 "propel runs 2 instances; let them finish or `propel-engine kill --all`, then this again"
             ),
-            "propel runs 2 instances; let them finish or `stop your running Propel servers`, then this again"
+            "propel runs 2 instances; let them finish or `propel stop --all`, then this again"
         );
         assert_eq!(
             translate("nothing set up (`propel-engine setup` first)"),
@@ -456,7 +484,7 @@ mod tests {
 {"error":{"code":"env_unsupported","message":"KVM is missing: run `sudo propel-engine setup`","retryable":false,"details":{"remedy":"sudo propel-engine setup --ci","id":"propel (run `propel-engine setup` first)","dependents":["propel-engine vm stop",3],"n":2}}}
 "#
             .to_vec(),
-            timed_out: false,
+            ..Output::default()
         });
         let ctx = t.ctx();
         let mut lines = Vec::new();
@@ -474,7 +502,7 @@ mod tests {
             serde_json::json!({
                 "remedy": "propel update runtime",
                 "id": "propel (run `propel update runtime` first)",
-                "dependents": ["propel doctor", 3],
+                "dependents": ["propel runtime stop", 3],
                 "n": 2,
             })
         );
@@ -485,6 +513,24 @@ mod tests {
         );
         assert_eq!(lines, ["progress one"]);
         assert_eq!(t.runner.calls()[0].args, ["setup", "--json", "--ci"]);
+    }
+
+    /// What isn't an answer isn't a yes: there is a VM only where the runtime says so.
+    #[test]
+    fn a_runtime_that_fails_has_no_vm() {
+        let t = TestEnv::new();
+        let ctx = t.ctx();
+        let e = Engine::new(&ctx, Path::new("/e/propel-engine"));
+        for (code, vm) in [
+            ("env_unsupported", Some(false)),
+            ("not_found", Some(true)),
+            ("internal", None),
+        ] {
+            t.runner.on_engine("vm", move |_| {
+                Output::failed(1, format!(r#"{{"error":{{"code":"{code}","message":"m"}}}}"#))
+            });
+            assert_eq!(e.in_vm().ok(), vm, "{code}");
+        }
     }
 
     #[test]

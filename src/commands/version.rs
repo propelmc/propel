@@ -2,9 +2,9 @@
 //! version and build id; on Linux also the root-owned system copy the service runs), and every
 //! installed module.
 //!
-//! `--json`: `{"schema": "propel.version/v1", "cli": {"version"}, "engine": {"version",
-//! "build_id", "api", "source", "path", "system"} | null, "engine_error": string?, "modules":
-//! {name: {"version", "summary"}}}`.
+//! `--json`: `{"schema": "propel.version/v1", "cli": {"version"}, "runtime": {"version",
+//! "build_id", "api", "source", "path", "system"} | null, "runtime_error": string?, "modules":
+//! {name: {"version", "summary"}}}`. `engine` and `engine_error` are their names before, with the same values.
 
 use super::Run;
 use super::install;
@@ -52,10 +52,13 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
         let mut v = json!({
             "schema": "propel.version/v1",
             "cli": { "version": ctx.version },
+            "runtime": engine,
+            // Its name before.
             "engine": engine,
             "modules": modules,
         });
         if let Some(e) = engine_error {
+            v["runtime_error"] = e.clone().into();
             v["engine_error"] = e.into();
         }
         r.json(&v);
@@ -152,6 +155,7 @@ mod tests {
             assert!(o.out.contains(row), "{}", o.out);
         }
         let v = t.run(&["version", "--json"]).json();
+        assert_eq!(v["runtime"], v["engine"]);
         assert_eq!(v["engine"]["version"], "0.2.0");
         assert_eq!(v["engine"]["source"], "managed");
         assert_eq!(v["engine"]["system"]["version"], "0.1.9");

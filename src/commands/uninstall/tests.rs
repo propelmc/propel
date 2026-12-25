@@ -340,7 +340,12 @@ fn running_servers_block_removal() {
     let o = t.run(&["uninstall", "--all", "--yes"]);
     assert_eq!(o.code, 13, "{o:?}");
     assert!(o.err.contains("Propel servers are still running"), "{}", o.err);
-    assert!(o.err.contains("--force"));
+    assert!(
+        o.err
+            .contains("'propel status' shows them. Stop them, or run this again with --force"),
+        "{}",
+        o.err
+    );
     assert!(t.state().engine.is_some(), "the runtime is kept");
     assert_eq!(
         t.state().modules.len(),
@@ -469,6 +474,14 @@ fn a_vm_that_goes_with_its_runtime_is_said_first() {
     assert_eq!(o.code, 130, "{o:?}");
     assert!(o.err.contains("goes with the runtime"), "{}", o.err);
     assert!(t.state().engine.is_some());
+
+    // Where nobody is asked the runtime stays, and so does its VM.
+    t.interactive = false;
+    t.installed_module(&mut s, "dev", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    let o = t.run(&["uninstall", "dev"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(!o.err.contains("goes with the runtime"), "{}", o.err);
 }
 
 #[test]

@@ -458,6 +458,15 @@ mod tests {
         let c = Ctx::from_parts(e.clone(), probe.clone(), false).unwrap();
         assert!(!c.color && !c.color_err && !c.ci);
 
+        // Each stream for itself: `propel … > file` still shows progress and colours on the terminal.
+        e.set("NO_COLOR", "");
+        let piped = Probe {
+            stdout_tty: false,
+            ..probe.clone()
+        };
+        let c = Ctx::from_parts(e.clone(), piped, false).unwrap();
+        assert_eq!((c.color, c.color_err, c.tty), (false, true, true));
+
         for (k, v) in [("PROPEL_FAKE_OS", "plan9"), ("PROPEL_FAKE_EUID", "root")] {
             let mut bad = e.clone();
             bad.set(k, v);

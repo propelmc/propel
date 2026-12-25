@@ -33,6 +33,7 @@ use crate::manifest;
 use crate::paths::validate_version;
 use crate::process::Cmd;
 use crate::profiles;
+use crate::servers;
 use crate::solver;
 use crate::state::Installed;
 use serde::Serialize;
@@ -350,7 +351,7 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
             .fix(err.hint.unwrap_or_else(|| "propel update runtime".to_owned())),
         ),
     }
-    rows.push(match e.connect_no_start() {
+    rows.push(match e.within(servers::LOOK).connect_no_start() {
         Ok(c) if c.running => row(
             "runtime",
             "connect",
@@ -374,9 +375,16 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
                 code::VERSION_MISMATCH | "unauthorized" => Status::Warn,
                 _ => Status::Fail,
             };
-            // Who reads this has just run it.
+            // Who reads this has just run what `DOCTOR` says.
             let hint = err.hint.filter(|h| h != engine::DOCTOR);
-            let fix = hint.unwrap_or_else(|| "propel update runtime".to_owned());
+            let fix = hint.unwrap_or_else(|| {
+                let fix = if err.message == engine::HANGS {
+                    "propel runtime stop (it starts again when needed; 'propel runtime logs' may show why)"
+                } else {
+                    "propel update runtime"
+                };
+                fix.to_owned()
+            });
             row("runtime", "connect", "Propel runtime", status, err.message).fix(fix)
         }
     });

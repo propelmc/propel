@@ -9,7 +9,7 @@
 //!   the home, the runtime and that; `--idle-timeout` is an error. A runtime before 0.4 has a VM on
 //!   macOS, which this `propel` can't change any more: either way it says how to get one that hasn't.
 //!
-//! An engine refusal because servers are running becomes "Stop running Propel servers first"; "not set
+//! An engine refusal because servers are running names `propel status`; "not set
 //! up" points to `propel update runtime` when modules are installed, else to `propel install dev`.
 
 use super::Run;
@@ -46,8 +46,9 @@ fn translate(e: Error, st: Option<&Installed>) -> Error {
     if e.code == code::IN_USE || e.message.contains(&stop) {
         return Error::new(
             code::IN_USE,
-            "Stop running Propel servers first: a new idle timeout ends them.",
+            "A new idle timeout would end the servers that are running",
         )
+        .with_hint("Stop them first: 'propel status' shows them")
         .with_details(*e.details);
     }
     if e.code == code::NOT_FOUND {
@@ -278,7 +279,11 @@ mod tests {
             t.runner.on_engine("vm", move |_| Output::failed(2, busy));
             let o = t.run(&["config", "--idle-timeout", "1h"]);
             assert_eq!(o.code, 13);
-            assert!(o.err.contains("Stop running Propel servers first"), "{}", o.err);
+            assert!(
+                o.err.contains("Stop them first: 'propel status' shows them"),
+                "{}",
+                o.err
+            );
             assert!(!o.err.contains("propel-engine"), "{}", o.err);
         }
 

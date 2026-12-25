@@ -23,7 +23,7 @@ is too.
 ## Dispatch
 
 `propel <name> args…` (dispatch.rs): a built-in (`install`, `update`, `uninstall`, `config`,
-`doctor`, `version`, `help`) runs in-process (`propel help box start` is `propel box start --help`);
+`doctor`, `version`, `status`, `stop`, `prune`, `runtime`, `help`) runs in-process (`propel help box start` is `propel box start --help`);
 `run` is `propel box run`, everything after it passed to the `box` module untouched (`propel run
 --help` is Box's help; without Box, `propel run` says to `propel install box`); `engine` is
 refused; anything else is a module, found as `PROPEL_MODULE_<NAME>`, then the installed one, then `propel-<name>` on `PATH`, and run
@@ -53,6 +53,17 @@ must be at least the highest `engine.min`. `install` keeps an engine that satisf
 engine's "not set up" remedies point there). A new engine is set up (`setup`: through `sudo` on
 Linux, after asking) and checked (`version`, `connect --no-start`); if either fails it is rolled
 back and, when the previous one had been set up, its setup runs again (commands/install.rs).
+
+## What runs
+
+`status`, `stop`, `prune` and `runtime` are for everybody who has the runtime because of a module. They ask
+it through its machine CLI (`connect --no-start`, `ls`, `kill`, `snapshots`; servers.rs), so `propel` needs no
+HTTP client. Looking and stopping never wake a runtime, and one that doesn't answer is an error after ten
+seconds; `prune` does wake it. Whose a server is it says itself (`owner`), else its name or its snapshot's
+does. `propel` ends only what belongs to its modules; another program's server ends only by its name and after a
+question. It removes only snapshots that a module can make again (`Snapshot::owner`): of one that was taken of a
+running server, holds a volume's memory or is of a kind it doesn't know, it says that it stays. `runtime logs` and `runtime stop` go by where the runtime runs (systemd, WSL, a
+socket) and work when it hangs.
 
 ## Removal
 
