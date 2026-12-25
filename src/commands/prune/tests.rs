@@ -213,6 +213,14 @@ fn another_programs_broken_snapshot_stays() {
         "{}",
         o.err
     );
+    // A program learns it too.
+    let o = t.run(&["prune", "--all", "--json"]);
+    assert!(o.json()["removed"].is_array());
+    assert!(
+        o.err.contains("The leftovers of interrupted work stay too"),
+        "{}",
+        o.err
+    );
     // So does one that can't be read any more.
     let damaged = json!([{ "id": "snp_x", "state": "broken", "error": "manifest: EOF" }]);
     let t = idle_with(

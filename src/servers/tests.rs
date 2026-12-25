@@ -93,6 +93,25 @@ fn what_takes_a_servers_place() {
     assert!(!s("2", Some("dev-0123456789ac"), None).replaces(&dev));
 }
 
+/// A session's server was there before the next one, and stays when that one can't be made.
+#[test]
+fn an_older_server_takes_nobodys_place() {
+    let s = |id: &str, name: &str, at: &str| server(json!({ "id": id, "name": name, "created_at": at }));
+    let (dev, next) = ("dev-0123456789ab", "dev-0123456789ab-next");
+    // The runtime leaves out zeros at the end.
+    for (older, newer) in [
+        ("2026-12-25T03:00:09.9Z", "2026-12-25T03:00:10Z"),
+        ("2026-12-25T03:00:10Z", "2026-12-25T03:00:10.5Z"),
+        ("2026-12-25T03:00:10.5Z", "2026-12-25T03:00:10.512Z"),
+    ] {
+        assert!(!s("1", dev, older).replaces(&s("2", next, newer)), "{older}");
+        assert!(s("2", next, newer).replaces(&s("1", dev, older)), "{newer}");
+    }
+    // After a checkpoint the same server goes on.
+    let at = "2026-12-25T03:00:10.5Z";
+    assert!(s("2", dev, at).replaces(&s("1", dev, at)));
+}
+
 #[test]
 fn what_is_lost_with_servers() {
     let s = |name: &str| server(json!({ "name": name }));

@@ -328,10 +328,15 @@ fn program(pid: libc::pid_t) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn program(pid: libc::pid_t) -> Option<String> {
-    let mut path = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: `path` is as long as it says.
-    let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-    let path = String::from_utf8_lossy(path.get(..usize::try_from(n).ok()?)?).into_owned();
+    let mut buf = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buf` is as long as it says.
+    let mut n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        // An update has replaced the file since. The process still has the name.
+        // SAFETY: as above.
+        n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    }
+    let path = String::from_utf8_lossy(buf.get(..usize::try_from(n).ok()?)?).into_owned();
     Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
 }
 

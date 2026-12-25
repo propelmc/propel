@@ -45,7 +45,7 @@ pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> 
     let sp = r.ui.spin("Looking for what can go…");
     let done = prune(r, a, state);
     sp.finish();
-    let Some(d) = done? else {
+    let Some(mut d) = done? else {
         if r.global.json {
             r.json(&json!({ "schema": "propel.prune/v1", "removed": [], "freed_bytes": 0, "in_use": [], "left": [] }));
         }
@@ -53,7 +53,15 @@ pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> 
         r.ui.end_view();
         return Ok(0);
     };
+    let blocked = d.blocked.take().map(|s| {
+        format!(
+            "The leftovers of interrupted work stay too: the snapshot {s} is broken, and would go with them"
+        )
+    });
     if r.global.json {
+        if let Some(w) = blocked {
+            r.ui.warning(&w);
+        }
         r.json(&json!({
             "schema": "propel.prune/v1",
             "removed": d.removed,
@@ -95,10 +103,8 @@ pub fn run(r: &mut Run, a: &PruneArgs, state: &Result<Installed>) -> Result<u8> 
             shown.join(", ")
         ));
     }
-    if let Some(s) = d.blocked {
-        r.ui.warning(&format!(
-            "The leftovers of interrupted work stay too: the snapshot {s} is broken, and would go with them"
-        ));
+    if let Some(w) = blocked {
+        r.ui.warning(&w);
         r.ui.hint("Remove it with the program that made it, then run 'propel prune' again");
     }
     r.ui.end_view();

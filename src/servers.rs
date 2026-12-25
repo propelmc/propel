@@ -171,12 +171,21 @@ impl Server {
         self.name.as_deref().and_then(session)
     }
 
-    /// Whether this one took the place of `old`: of the same owner, under the same name. The servers of a
-    /// session take turns with two names.
+    /// Whether this one took the place of `old`: of the same owner, under the same name, and not older. The
+    /// servers of a session take turns with two names, and the one it has stays if the next can't be made.
+    /// After a checkpoint a server goes on under another id, as old as it was.
     pub fn replaces(&self, old: &Server) -> bool {
         let same_name = || self.name.is_some() && self.name == old.name;
         let same_session = || self.session().is_some() && self.session() == old.session();
-        self.id != old.id && self.owner() == old.owner() && (same_name() || same_session())
+        self.id != old.id
+            && self.owner() == old.owner()
+            && self.since() >= old.since()
+            && (same_name() || same_session())
+    }
+
+    /// When it was made, only to compare: the runtime leaves out zeros at the end, so `Z` would count.
+    pub fn since(&self) -> &str {
+        self.created_at.trim_end_matches('Z')
     }
 
     /// Whether it uses memory. One that sleeps or has stopped only keeps its world.

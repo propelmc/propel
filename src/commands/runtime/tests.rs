@@ -255,11 +255,17 @@ fn nothing_to_stop() {
 #[cfg(unix)]
 #[test]
 fn listens() {
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let Ok(socket) = std::env::var("TEST_LISTEN") else {
         return;
     };
     let on_term = std::env::var("TEST_ON_TERM").unwrap();
+    static ASKED: AtomicBool = AtomicBool::new(false);
     if on_term != "end" {
+        extern "C" fn notes_it(_: libc::c_int) {
+            ASKED.store(true, Ordering::Relaxed);
+        }
         extern "C" fn saves_first(_: libc::c_int) {
             // SAFETY: both may be called in a handler.
             unsafe {
@@ -268,16 +274,27 @@ fn listens() {
             }
         }
         let slow = saves_first as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        let handler = if on_term == "save" { slow } else { libc::SIG_IGN };
+        let note = notes_it as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        let handler = match on_term.as_str() {
+            "save" => slow,
+            "become" => note,
+            _ => libc::SIG_IGN,
+        };
         // SAFETY: nothing else handles signals here.
         unsafe { libc::signal(libc::SIGTERM, handler) };
     }
     let _l = std::os::unix::net::UnixListener::bind(socket).unwrap();
-    std::thread::sleep(Duration::from_secs(60));
+    for _ in 0..6000 {
+        std::thread::sleep(Duration::from_millis(10));
+        if ASKED.load(Ordering::Relaxed) {
+            let e = std::process::Command::new("sleep").arg("60").exec();
+            panic!("{e}");
+        }
+    }
 }
 
 /// This program as `name`, listening on `socket`. What it does on SIGTERM: `end`, `save` for a second first
-/// and exit with 7, or `nothing`.
+/// and exit with 7, `become` another program, or `nothing`.
 #[cfg(unix)]
 fn listening(t: &TestEnv, name: &str, socket: &Path, on_term: &str) -> std::process::Child {
     let program = t.dir.path().join(name);
@@ -338,6 +355,33 @@ fn the_listener_ends() {
     assert_eq!(child.join().unwrap().signal(), Some(libc::SIGKILL));
     // Its socket is left, with nobody there.
     assert!(end_listener(&socket, Duration::ZERO).is_err());
+}
+
+/// By the time that it would be killed, its number may be another process's.
+#[cfg(unix)]
+#[test]
+fn what_is_another_program_by_then_is_not_killed() {
+    let t = with_service();
+    let socket = t.dir.path().join("propel.sock");
+    let mut child = listening(&t, PROGRAM, &socket, "become");
+    end_listener(&socket, Duration::from_secs(2)).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(child.try_wait().unwrap().is_none(), "it was killed");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// As after an update of the runtime while it runs.
+#[cfg(unix)]
+#[test]
+fn one_whose_file_is_gone_ends_too() {
+    use std::os::unix::process::ExitStatusExt;
+    let t = with_service();
+    let socket = t.dir.path().join("propel.sock");
+    let child = reaped(listening(&t, PROGRAM, &socket, "end"));
+    std::fs::remove_file(t.dir.path().join(PROGRAM)).unwrap();
+    end_listener(&socket, PATIENCE).unwrap();
+    assert_eq!(child.join().unwrap().signal(), Some(libc::SIGTERM));
 }
 
 /// An address that is wrong must not cost another program its life.

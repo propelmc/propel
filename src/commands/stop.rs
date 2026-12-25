@@ -6,7 +6,8 @@
 //! wakes a runtime: where none is awake, nothing runs.
 //!
 //! While the question is open, a reload or a reset may put another server in the place of one. The answer was
-//! meant for that one too, so it ends in its stead, once.
+//! meant for that one too, so it ends in its stead, once. A session's older server isn't meant: it was there
+//! all along, and its next one couldn't be made.
 //!
 //! `--json` prints `{"schema": "propel.stop/v1", "stopped": [{"id", "name", "owner"}], "left": [...]}`, `left`
 //! being the servers of other programs that `--all` met. If one can't be stopped, the error's `details` have
@@ -43,6 +44,10 @@ pub fn run(r: &mut Run, a: &StopArgs, state: &Result<Installed>) -> Result<u8> {
     let mut stopped = Vec::new();
     for s in &go {
         let Some(rt) = &rt else { break };
+        // In the place of one before it.
+        if stopped.iter().any(|x: &Server| x.id == s.id) {
+            continue;
+        }
         match end(rt, s) {
             Ok(Some(s)) => {
                 r.ui.success(&format!("Stopped {}", s.name()), None);
@@ -103,7 +108,9 @@ fn end(rt: &Runtime, s: &Server) -> Result<Option<Server>> {
     if one(s)? {
         return Ok(Some(s.clone()));
     }
-    let Some(next) = rt.servers()?.into_iter().find(|n| n.replaces(s)) else {
+    // Of two the session has the older one, and the other is only being made.
+    let now = rt.servers()?.into_iter().filter(|n| n.replaces(s));
+    let Some(next) = now.min_by(|a, b| a.since().cmp(b.since())) else {
         return Ok(None);
     };
     Ok(one(&next)?.then_some(next))

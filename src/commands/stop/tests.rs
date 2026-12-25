@@ -174,12 +174,19 @@ fn one_that_does_not_end_keeps_none_of_the_others() {
     assert_eq!((&stopped[0]["id"], &stopped[1]), (&json!("ins_2"), &json!(null)));
 }
 
-/// A runtime with `servers` where nothing is left of the first ones when they are to end.
+/// After the servers of [`three_servers`].
+const LATER: &str = "2026-12-17T15:00:01Z";
+
+/// A runtime whose first servers have ended, and that has the servers `now`, when they are to end.
 fn replaced_by(now: serde_json::Value) -> TestEnv {
+    replaced(three_servers().0, now)
+}
+
+/// The same with `first`, of which those called `ins_1` to `ins_3` have ended.
+fn replaced(first: serde_json::Value, now: serde_json::Value) -> TestEnv {
     let mut t = TestEnv::new();
     t.interactive = true;
-    let (first, snapshots) = three_servers();
-    t.awake(first.clone(), snapshots);
+    t.awake(first.clone(), json!([]));
     let looks = std::sync::atomic::AtomicUsize::new(0);
     t.runner.on_engine("ls", move |_| {
         let first_look = looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
@@ -198,7 +205,7 @@ fn one_that_was_replaced_meanwhile_ends_too() {
     let dev = "dev-0123456789ab";
     let next = format!("{dev}-next");
     for name in [dev, &next] {
-        let t = replaced_by(json!([{ "id": "ins_9", "name": name, "state": "ready" }]));
+        let t = replaced_by(json!([{ "id": "ins_9", "name": name, "state": "ready", "created_at": LATER }]));
         t.prompt.answer(Some(true));
         let o = t.run(&["stop", dev]);
         assert_eq!(o.code, 0, "{o:?}");
@@ -206,15 +213,63 @@ fn one_that_was_replaced_meanwhile_ends_too() {
         assert!(o.out.contains(&format!("✓  Stopped {name}\n")), "{}", o.out);
         assert_eq!(t.prompt.asked().len(), 1);
     }
-    let t = replaced_by(json!([{ "id": "ins_9", "name": dev, "state": "ready" }]));
+    let t = replaced_by(json!([{ "id": "ins_9", "name": dev, "state": "ready", "created_at": LATER }]));
     let v = t.run(&["stop", dev, "--yes", "--json"]).json();
     assert_eq!(v["stopped"][0]["id"], "ins_9");
 }
 
+/// The next server of a session couldn't be made while the question was open. The one it has was not asked
+/// about.
+#[test]
+fn a_sessions_older_server_stays() {
+    let (dev, next) = ("dev-0123456789ab", "dev-0123456789ab-next");
+    let server = |id: &str, name: &str, second: u8| json!({ "id": id, "name": name, "state": "ready", "created_at": format!("2026-12-17T15:00:{second}Z") });
+    let mine = server("ins_9", dev, 10);
+    let before = json!([mine, server("ins_2", next, 20)]);
+    let t = replaced(before.clone(), json!([mine]));
+    t.prompt.answer(Some(true));
+    let o = t.run(&["stop", next]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(ended(&t), ["ins_2"]);
+    assert!(o.out.contains(&format!("{next} had already ended")), "{}", o.out);
+
+    // Of two that are newer, the session has the older one.
+    for now in [[30, 40], [40, 30]] {
+        let [a, b] = [("ins_8", now[0]), ("ins_9", now[1])];
+        let t = replaced(
+            before.clone(),
+            json!([server(a.0, dev, a.1), server(b.0, next, b.1)]),
+        );
+        t.run(&["stop", next, "--yes"]);
+        let older = if a.1 < b.1 { a.0 } else { b.0 };
+        assert_eq!(ended(&t), ["ins_2", older]);
+    }
+}
+
+/// With `--all` the one that took over is on the list itself.
+#[test]
+fn what_ended_in_anothers_place_is_told_once() {
+    let next = json!({ "id": "ins_9", "name": "dev-0123456789ab-next", "state": "ready",
+        "created_at": "2026-12-17T15:00:20Z" });
+    let old = json!({ "id": "ins_2", "name": "dev-0123456789ab", "state": "ready",
+        "created_at": "2026-12-17T15:00:10Z" });
+    let t = replaced(json!([old, next]), json!([next]));
+    let o = t.run(&["stop", "--all", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(ended(&t), ["ins_2", "ins_9"]);
+    assert!(
+        o.out.contains("Stopped dev-0123456789ab-next") && !o.out.contains("already ended"),
+        "{}",
+        o.out
+    );
+}
+
 #[test]
 fn one_that_is_gone_was_not_stopped() {
-    let others = json!([{ "id": "ins_9", "name": "lab", "owner": "ci", "state": "ready" }]);
-    let again = json!([{ "id": "ins_gone", "name": "lab", "owner": "box", "state": "ready" }]);
+    let others =
+        json!([{ "id": "ins_9", "name": "lab", "owner": "ci", "state": "ready", "created_at": LATER }]);
+    let again =
+        json!([{ "id": "ins_gone", "name": "lab", "owner": "box", "state": "ready", "created_at": LATER }]);
     // Nothing there, the name now another program's, and one that is replaced again.
     for (now, tried) in [
         (json!([]), &["ins_1"][..]),
