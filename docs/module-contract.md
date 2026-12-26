@@ -39,7 +39,7 @@ command's own code, and test tools use the low ones.
 |---|---|---|---|
 | 0 | It worked. Also the normal end by Ctrl-C of something that runs until Ctrl-C | | |
 | 1 | A bug in Propel, or a failed check of `doctor` | `internal`, and every code that isn't in this table | |
-| 10 | The check failed: `--expect` didn't come, or not in time | `expect_not_matched`, `timeout` | |
+| 10 | The check failed: `--expect` didn't come, or not in time. Or the time that `--timeout` gives was over | `expect_not_matched`, `timeout` | |
 | 11 | The server didn't get up, crashed or was too busy for it (`server_busy`; that one runs on). Also a failed download | `boot_failed`, `restore_failed`, `guest_crashed`, `step_failed`, `snapshot_stale`, `unsupported_snapshot`, `flush_failed`, `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` | `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` |
 | 12 | The user's plugin didn't build, load or start | `build_failed`, `plugin_failed`, `plugin_load_failed` | |
 | 13 | Propel itself: not there, too old, full or busy | `daemon_unreachable`, `unauthorized`, `version_mismatch`, `capacity_exhausted`, `env_unsupported`, `not_implemented`, `infra_kvm_entry_failed`, `in_use` | `daemon_unreachable`, `capacity_exhausted`, `infra_kvm_entry_failed` |
@@ -66,11 +66,13 @@ sees.
    | runtime | the program behind all modules | engine, daemon, Propel server |
    | server | a Minecraft server that runs, whoever started it | instance |
    | box | a server that `propel box` started | |
-   | session | a running `propel dev` | |
+   | session | a running `propel dev`, in a terminal or in the background | |
    | snapshot | a server as it was at one moment, with its memory, that others start from | base, base server; layer only with `-v` and in docs of the inside |
    | saved server | the files of a box that `propel box snapshot` keeps for `--from` | snapshot |
    | recipe | a `propel.toml` | |
    | dev world | what `propel dev` keeps between servers | |
+   | built as a whole | a snapshot of a server that started with all its plugins | |
+   | loaded anew, into a snapshot of the rest | said of plugins: the server was there already, and only they started | layer, base |
 
 4. One option has one meaning. Who needs it takes this one:
 
@@ -88,16 +90,26 @@ sees.
    | `--refresh` | look for newer builds |
    | `--no-layers` | build the server as a whole |
    | `--no-cache` | build it anew, and keep nothing |
-   | `--timeout DUR` | how long the thing may take |
+   | `--detach` | run it in the background, and return once it is ready |
+   | `--wait` | return only once it is ready, and fail if it doesn't get there |
+   | `--timeout DUR` | how long the thing may take. With `--detach`, `--wait` or `reload`: how long to wait for it. It goes on then |
+   | `--fresh-world` | delete the dev world, and start it and all data over. No question is asked |
+   | `--fresh-data` | give the plugins that start with the user's new data |
    | `--wait-capacity DUR` | how long to wait for room |
    | `-f`, `--follow` and `--tail N` | go on with new lines, and only the last N. For logs only |
 
+   What deletes something counts only for as long as somebody waits for it, and only for the run that it was
+   asked for. A command that fails or is broken off has deleted nothing, unless it failed after the build. It
+   says so then. Nothing goes later because of it.
 5. `-q`, `-v`, `-h`, `-y` and `-f` are the only short forms.
-6. The same act has the same verb: `run`, `start`, `stop`, `exec`, `logs`, `cp`, `snapshot`, `ls`, `prune`,
-   `status`.
-7. A duration is `500ms`, `30s` or `1m30s`; a bare number is seconds. A size is `512M` or `2G`; a bare number
+6. The same act has the same verb: `run`, `start`, `stop`, `reload` (build, and take a fresh server), `exec`,
+   `logs`, `cp`, `snapshot` (keep a server's files as a saved server), `ls`, `prune`, `status`.
+7. Whoever starts something with `--detach` is told whether it was started or ran already: `started` in the
+   JSON, also in the `details` of an error where it goes on. A script ends only what it has started.
+   `propel dev stop` ends any session of the project, also one in somebody's terminal.
+8. A duration is `500ms`, `30s` or `1m30s`; a bare number is seconds. A size is `512M` or `2G`; a bare number
    is MiB. What is printed says `MiB` and `GiB`.
-8. A server is written `paper@1.21.11`, wherever one is named.
+9. A server is written `paper@1.21.11`, wherever one is named.
 
 ## Output
 
@@ -156,6 +168,9 @@ sees.
    |---|---|---|
    | `.propel/session.json` | `propel dev` | What runs of the project, see below |
    | `.propel/session.lock` | `propel dev` | Nothing in it: whether it is locked, see below |
+   | `.propel/session.log`, `.propel/session.log.1` (on Windows also `session.1.log` and so on, where another program has the first one open) | `propel dev` | Nothing: `propel dev logs` prints it |
+   | `.propel/session.reload.*`, `.fresh-data.*`, `.fresh-world.*`, `.stop.*` | `propel dev` | Nothing: how its own commands ask the session for something |
+   | `dev-cache/sessions/NAME.json` in Propel's home | `propel dev` | `project`: the folder of a session, as an absolute path. See below |
    | `.propel/dev-world/`, in native mode `.propel/native/dev-world/` | `propel dev` | `NAME/`: the world, with its nether, end and players. `@plugins/PLUGIN/`: a plugin's data |
    | `build/propel/metadata.json` | `propel dev` | `jarPath`: the built plugin, relative to the project. `version`. `pluginName`: missing if the project has no `plugin.yml` or `paper-plugin.yml`, and for a moment after each build |
    | `box-saved/NAME/` in Propel's home | `propel box` | `propel.toml`: a recipe for this saved server. It can't be made again, so it stays after `propel uninstall`, which says so |
@@ -166,16 +181,43 @@ sees.
    | Key | |
    |---|---|
    | `working` | `true`: wait, as the rest may still change |
+   | `doing` | While `working` is `true`: the step that takes a while just now, in words. Often left out |
    | `server` | The id of the server that the plugin runs on. Left out: there is none |
+   | `address` | Where players join: `127.0.0.1:PORT`. Left out without a `server` |
+   | `ports` | The server's other ports that `propel.toml` names: a list of `number` (there) and `address` (here). Left out without any |
    | `problem` | Why the last save is on no server: `code`, `message` and `lines`. Left out: it is on one |
    | `code_from` | When the build began that runs there, in milliseconds since 1970 |
    | `port` | Connect to it on loopback and wait for one byte: then the session has looked for new saves, so read the file again. Without that, `server` may still have the code from before the last save |
+   | `pid` | The session's process |
+   | `pid_since` | When that process began, in milliseconds since 1970. Name or signal `pid` only if a process with that id runs here that began then (within 2 s): in a container the ids are others, and they come again |
+   | `kept` | `world` or `data`: the last reload was to start that over and did not, as no new server came or nobody waited any more |
+   | `started_over` | `world` or `data`, only beside a `problem` or without a `server`: the last reload had started that over before it failed |
+   | `options` | What the session was started with: the names of the options with their values, `""` for one without. `--fresh-world` and `--refresh` only until the first start is over |
+   | `start_problem` | Why a session in the background has ended before it ever was ready: `code`, `message` and `lines`, as in `problem`. It is only there once that session is over. `problem` beside it says that the world is lost, too |
 
-   `session.json` counts only while `session.lock` is locked. A session holds that lock until it ends, and one
-   that was killed leaves `session.json` behind. It is a record lock on the whole file: on Linux and macOS
-   look with `fcntl` and `F_GETLK`, which takes nothing. `flock` doesn't see it. On Windows take it with
-   `LockFileEx` and give it back at once; `propel dev` tries again. `propel dev clean` holds it for a moment
-   too, so a `server` that the runtime doesn't know is none.
-4. A new key in `propel.toml` works in every module, or the module says that it leaves it out.
+   `session.json` says what runs only while `session.lock` is locked. A session holds that lock until it ends.
+   A session that has saved its world deletes the file. It stays behind in three cases: the session was killed;
+   it could not save its world, and `problem` says why (`flush_failed`); or it never was ready, and
+   `start_problem` says why. The last two can come together. The next session replaces it, and
+   `propel dev --detach` empties it before it starts one. An empty `session.json`, or one that can't be read,
+   says nothing: not that something runs, and not that a world is saved. It is also empty when the disk was full.
+
+   The lock is a record lock on the whole file: on Linux and macOS look with `fcntl` and `F_GETLK`, which takes
+   nothing. `flock` doesn't see it. On Windows take it with `LockFileEx` and give it back at once; `propel dev`
+   tries again. `propel dev clean` holds it for a moment too, so a `server` that the runtime doesn't know is
+   none.
+
+   `dev-cache/sessions/NAME.json` is how `propel status` finds the sessions of all projects. `NAME` is the name
+   of the session's server (`dev-461ecaf6826c-shop`). The session writes it as it begins and removes it as it
+   ends. It counts only while `.propel/session.lock` in that folder is locked: then `.propel/session.json` there
+   has the rest. While the folder isn't there or can't be read, nobody can tell whether the session runs, and
+   nothing may take it for over. What a killed session left is removed by the next session of any project, and
+   only if the project's folder is there and its lock is free. Without the file, `propel` can't see a session that
+   runs: `propel status` doesn't list it, `propel stop NAME` ends its server after the usual question, and
+   `propel uninstall` notices only its server, in a runtime that is awake. `propel uninstall` removes the file
+   with `dev-cache`.
+4. A new key in `propel.toml` works in every module, or the module says that it leaves it out. `[dev]` is
+   `propel dev`'s own: `port` and `mode`, as its options. The other modules leave the table out before they give
+   the recipe to the runtime, as runtimes up to 0.3.1 refuse it. Newer ones ignore it.
 5. Every command in a README or a help text is run in CI. One that needs a server is run at least up to where
    it asks the runtime.
