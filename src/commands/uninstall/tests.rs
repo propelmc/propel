@@ -853,10 +853,20 @@ fn a_session_that_may_run_blocks_removal() {
         std::fs::remove_dir_all(&shop).unwrap();
         let o = t.run(args);
         assert_eq!(o.code, 13, "{o:?}");
-        let says = format!("'propel dev' may still run in {}\n", shop.display());
+        let says = format!(
+            "'propel dev' may still run in {}\n  End it with 'propel dev stop' there, or Ctrl-C in its terminal. \
+             Where none runs any more, delete {}. Or run",
+            shop.display(),
+            t.entry("dev-0123456789ab").display()
+        );
         assert!(o.err.contains(&says), "{}", o.err);
         assert!(t.root().path().join("dev-cache/sessions").exists() && !touched(&t));
         assert_eq!(t.run(&[args, &["--force"]].concat()).code, 0);
+        // As it says.
+        let t = two_modules();
+        std::fs::remove_dir_all(t.listed_project("shop", "dev-0123456789ab")).unwrap();
+        std::fs::remove_file(t.entry("dev-0123456789ab")).unwrap();
+        assert_eq!(t.run(args).code, 0);
     }
 }
 

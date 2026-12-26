@@ -136,10 +136,7 @@ fn no_server_ends_under_a_session() {
     assert_eq!(v["sessions"], json!([shop, web]));
     assert_eq!(v["left"][0]["id"], "ins_2");
 
-    let entry = t
-        .root()
-        .path()
-        .join("dev-cache/sessions/dev-0123456789ab-shop.json");
+    let entry = t.entry("dev-0123456789ab-shop");
     for name in ["dev-0123456789ab", "ins_2"] {
         // Nobody is asked about what is refused anyway.
         assert_eq!(t.run(&["stop", name]).code, 13);
@@ -177,7 +174,7 @@ fn no_server_ends_under_a_session() {
 fn no_server_ends_under_a_session_that_may_run() {
     let t = busy();
     let shop = t.listed_project("shop", "dev-0123456789ab");
-    let entry = t.root().path().join("dev-cache/sessions/dev-0123456789ab.json");
+    let entry = t.entry("dev-0123456789ab");
     std::fs::remove_dir_all(&shop).unwrap();
     let says = |place: &std::path::Path| {
         format!(

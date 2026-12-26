@@ -294,9 +294,15 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
                 Ok([_, ..]) => ". If none runs, 'propel stop NAME' ends a server that is left",
                 _ => "",
             };
+            let files: Vec<_> = (sessions.iter().filter(|s| !s.runs)).map(Session::file).collect();
+            let over = if files.is_empty() {
+                String::new()
+            } else {
+                format!(". Where none runs any more, delete {}", files.join(", "))
+            };
             return Err(Error::new(code::IN_USE, m)
                 .with_hint(format!(
-                    "End it with 'propel dev stop' there, or Ctrl-C in its terminal{left}. Or run this again \
+                    "End it with 'propel dev stop' there, or Ctrl-C in its terminal{over}{left}. Or run this again \
                      with --force: what changed in its world may be lost then"
                 ))
                 .with_field("sessions", json!(places))

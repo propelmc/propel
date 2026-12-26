@@ -370,7 +370,7 @@ fn one_that_may_still_run_is_not_known() {
     let t = busy();
     let shop = t.listed_project("shop", "dev-0123456789ab");
     std::fs::remove_dir_all(&shop).unwrap();
-    let entry = t.root().path().join("dev-cache/sessions/dev-0123456789ab.json");
+    let entry = t.entry("dev-0123456789ab");
     let o = t.run(&["status"]);
     assert_eq!(o.code, 0, "{o:?}");
     let line = format!("{}  -        1.5 GiB  not known\n", shop.display());

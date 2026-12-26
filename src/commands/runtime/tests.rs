@@ -190,7 +190,7 @@ fn stop_names_the_sessions_that_lose_their_server() {
     let t = with_service();
     let (shop, _a) = t.session("shop", "dev-0123456789ab-shop", working());
     // This one has no server here, and loses none.
-    let (_, _b) = t.session("web", "dev-ba9876543210-web", working());
+    let (web, _b) = t.session("web", "dev-ba9876543210-web", working());
     let runs = format!("'propel dev' still runs in {}", shop.display());
     t.prompt.answer(Some(false));
     assert_eq!(t.run(&["runtime", "stop"]).code, 130);
@@ -210,7 +210,10 @@ fn stop_names_the_sessions_that_lose_their_server() {
         asked.contains("It doesn't answer. 'propel dev' still runs in "),
         "{asked}"
     );
-    assert!(asked.contains("/web: 'propel dev stop'"), "{asked}");
+    assert!(
+        asked.contains(&format!("{}: 'propel dev stop'", web.display())),
+        "{asked}"
+    );
 }
 
 #[test]

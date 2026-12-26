@@ -1034,11 +1034,16 @@ impl TestEnv {
         let project = self.dir.path().join("projects").join(name);
         std::fs::create_dir_all(project.join(".propel")).unwrap();
         std::fs::write(project.join(".propel/session.lock"), "").unwrap();
-        let list = self.root().path().join("dev-cache/sessions");
-        std::fs::create_dir_all(&list).unwrap();
-        let entry = serde_json::json!({ "project": project });
-        std::fs::write(list.join(format!("{server}.json")), entry.to_string()).unwrap();
+        let entry = self.entry(server);
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(entry, serde_json::json!({ "project": project }).to_string()).unwrap();
         project
+    }
+
+    /// The file that lists the session whose server is called `server`, as this platform writes it.
+    pub fn entry(&self, server: &str) -> PathBuf {
+        let list = self.root().path().join("dev-cache").join("sessions");
+        list.join(format!("{server}.json"))
     }
 
     /// The same with a session that runs until the result is dropped, and says `record` of itself.

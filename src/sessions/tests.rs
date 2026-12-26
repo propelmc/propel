@@ -130,7 +130,7 @@ fn files_without_a_session() {
     assert!(find(&t.root()).is_empty());
     // One that is only being written.
     let (project, _lock) = t.session("shop", SHOP, json!({ "working": true }));
-    let list = t.root().path().join(LIST);
+    let list = t.entry(SHOP).with_file_name("");
     std::fs::rename(list.join(format!("{SHOP}.json")), list.join("unfinished1.tmp")).unwrap();
     assert!(find(&t.root()).is_empty());
     std::fs::rename(list.join("unfinished1.tmp"), list.join(format!("{SHOP}.json"))).unwrap();
@@ -155,7 +155,7 @@ fn one_that_cannot_be_looked_at_may_still_run() {
     let odd = t.listed_project("odd", "dev-000000000003");
     std::fs::remove_file(odd.join(".propel/session.lock")).unwrap();
     std::fs::create_dir(odd.join(".propel/session.lock")).unwrap();
-    let list = t.root().path().join(LIST);
+    let list = t.entry(SHOP).with_file_name("");
     let entries = ["", "{", r#"{"project":7}"#, r#"{"project":"."}"#];
     for (i, text) in entries.iter().enumerate() {
         std::fs::write(list.join(format!("entry-{i}.json")), text).unwrap();
@@ -214,7 +214,7 @@ fn only_small_regular_files_are_read() {
     let path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
     // SAFETY: a C string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    let entry = t.root().path().join(LIST).join(format!("{SHOP}.json"));
+    let entry = t.entry(SHOP);
     let good = std::fs::read(&entry).unwrap();
     let long = [&good[..], &vec![b' '; 64 << 10]].concat();
     let begun = Instant::now();

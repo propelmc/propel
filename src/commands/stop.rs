@@ -135,7 +135,7 @@ fn not_in_session(root: &Root, s: &Server) -> Result<()> {
         let m = format!("'propel dev' may still run on {name} in {place}, and only it can save the world");
         Error::new(code::IN_USE, m).with_hint(format!(
             "If it does, end it with 'propel dev stop'. If not, delete {} and run this again",
-            sessions::printable(&of.entry.to_string_lossy())
+            of.file()
         ))
     };
     Err(e

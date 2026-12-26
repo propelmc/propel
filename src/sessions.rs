@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 /// In Propel's home.
-const LIST: &str = "dev-cache/sessions";
+const LIST: [&str; 2] = ["dev-cache", "sessions"];
 /// For all folders together.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// How many may hang at once, before the rest isn't looked at any more.
@@ -90,7 +90,7 @@ pub enum State<'a> {
 
 /// Every session that runs or may, by its project's folder.
 pub fn find(root: &Root) -> Vec<Session> {
-    let files = std::fs::read_dir(root.path().join(LIST));
+    let files = std::fs::read_dir(root.path().join(LIST.iter().collect::<PathBuf>()));
     let files = (files.into_iter().flatten().flatten().map(|e| e.path()))
         .filter(|f| f.extension().is_some_and(|e| e == "json"));
     gather(files.collect(), PATIENCE, look)
@@ -165,6 +165,11 @@ impl Session {
     /// The project's folder, or else the file that should tell it, to print.
     pub fn place(&self) -> String {
         printable(&self.project.as_ref().unwrap_or(&self.entry).to_string_lossy())
+    }
+
+    /// Its file, to print.
+    pub fn file(&self) -> String {
+        printable(&self.entry.to_string_lossy())
     }
 
     /// The name of its server.
