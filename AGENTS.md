@@ -56,7 +56,8 @@ Each is a rule whose violation is a bug; the named module's docs and tests hold 
   `propel-engine`, `propel vm` or `propel setup`; the engine's remedies come out as `propel`
   commands.
 - **No server ends under a `propel dev` session** (`sessions.rs`, `commands/stop.rs`): only the session can save
-  its world, so `propel stop` names it instead. What isn't certain about a session is said to be unknown.
+  its world, so `propel stop` names it instead. Nor does one end while it can't be told whether its session is
+  over. What isn't certain about a session is said to be unknown.
 - **A manifest is verified before it is parsed** (`manifest.rs`): minisign, prehashed only, with
   the compiled-in key; every download is checked against the manifest's SHA-256 in `staging/` and
   removed on a mismatch (`download_failed`).

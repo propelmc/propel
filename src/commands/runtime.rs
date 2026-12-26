@@ -6,8 +6,8 @@
 //! does one whose reader has seen enough (`| head`). What shows it ends with `propel`. The journal shows a
 //! user without the right to it nothing, and then `sudo` reads it.
 //!
-//! `stop` names the servers that end with the runtime and asks; if they can't be known, the question says
-//! why. `--force` skips it. Where systemd runs it, its socket stays, so that the next command starts it again.
+//! `stop` names the servers that end with the runtime, and the sessions of `propel dev` that run on them, and
+//! asks; if they can't be known, the question says why. `--force` skips it, and warns of the sessions. Where systemd runs it, its socket stays, so that the next command starts it again.
 //! Elsewhere the process that listens on the socket gets SIGTERM, on which it saves the worlds in volumes and
 //! ends its servers first, and SIGKILL if it doesn't go. It gets neither if its program isn't the runtime.
 //! `--json` prints `{"schema": "propel.runtime-stop/v1", "stopped", "servers": [names] | null}`.
@@ -21,6 +21,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result, code};
 use crate::process::{self, Cmd, Output};
 use crate::servers::{self, Server};
+use crate::sessions;
 use crate::state::Installed;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -166,6 +167,12 @@ fn stop(r: &mut Run, state: &Result<Installed>, force: bool) -> Result<u8> {
         Ok(Some(rt)) => rt.servers(),
         Err(e) => Err(e),
     };
+    // Those of another runtime go on.
+    let sessions = sessions::find(&ctx.root).into_iter().filter(|x| match &servers {
+        Ok(v) => v.iter().any(|s| x.has(s)),
+        Err(_) => true,
+    });
+    let sessions = sessions::sentence(&sessions.collect::<Vec<_>>());
     let question = match &servers {
         Err(e) => {
             let why = if e.code == code::DAEMON_UNREACHABLE {
@@ -186,8 +193,19 @@ fn stop(r: &mut Run, state: &Result<Installed>, force: bool) -> Result<u8> {
             Some(servers::loss(v).map_or(q.clone(), |l| format!("{q} {l}")))
         }
     };
-    if let Some(q) = question.filter(|_| !force) {
+    if let Some(q) = question.as_ref().filter(|_| !force) {
+        let q = match sessions {
+            Some(s) => {
+                let end = if q.ends_with(['.', '?']) { "" } else { "." };
+                format!("{q}{end} {s}: 'propel dev stop' there saves its world first.")
+            }
+            None => q.clone(),
+        };
         r.confirm_stop(&q, "--force")?;
+    } else if let Some(s) = sessions {
+        r.ui.warning(&format!(
+            "{s}. What changed in its world since the last reload is lost"
+        ));
     }
     if matches!(place, Place::Service) && !ctx.is_root() {
         sudo_validate(ctx, "Stopping Propel's service needs root permission")?;

@@ -29,11 +29,11 @@ fn removes_one_of_several_modules() {
     let o = t.run(&["uninstall", "dev"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(o.out.contains("✓  Removed Propel Dev"), "{}", o.out);
+    assert_eq!(t.runner.engine_calls(), ["connect --json --no-start"]);
     assert!(!t.root().module_dir("dev").exists());
     let s = t.state();
     assert_eq!(s.modules.keys().collect::<Vec<_>>(), ["host"]);
     assert!(s.engine.is_some());
-    assert!(t.runner.calls().is_empty());
     assert!(t.prompt.asked().is_empty());
 }
 
@@ -140,7 +140,7 @@ fn without_a_terminal() {
         "{}",
         o.out
     );
-    assert!(t.runner.calls().is_empty());
+    assert!(!touched(&t));
 
     // Said also to who wants little or nothing to read. JSON is for programs: nobody is asked, terminal or not.
     for flag in ["-q", "--json"] {
@@ -178,7 +178,7 @@ fn declining_all_removes_nothing() {
     assert_eq!(o.code, 130, "{o:?}");
     assert_eq!(o.err, "\n  ⚠  Cancelled\n");
     assert_eq!(t.state().modules.len(), 2);
-    assert!(t.runner.calls().is_empty());
+    assert!(!touched(&t));
 }
 
 #[test]
@@ -531,6 +531,13 @@ fn missing_engine_files() {
     t.installed_module(&mut s, "dev", "0.1.0", "0.2.0");
     t.save_state(&s);
     std::fs::remove_dir_all(t.root().engines()).unwrap();
+    // As a program that isn't there comes out.
+    t.runner.on_engine("connect", |_| {
+        Output::failed(
+            8,
+            r#"{"error":{"code":"env_unsupported","message":"can't be run"}}"#,
+        )
+    });
     let o = t.run(&["uninstall", "dev", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert!(
@@ -539,7 +546,7 @@ fn missing_engine_files() {
         o.err
     );
     assert!(t.state().engine.is_none());
-    assert!(t.runner.calls().is_empty());
+    assert!(!touched(&t));
 }
 
 #[test]
@@ -696,6 +703,7 @@ fn all_keeps_what_propel_did_not_put_there() {
 #[test]
 fn a_runtime_propel_did_not_install_stays() {
     let t = TestEnv::new();
+    t.engine_ok();
     let mut s = installed(None, &[]);
     t.installed_module(&mut s, "dev", "0.1.0", "0.2.0");
     t.save_state(&s);
@@ -708,7 +716,7 @@ fn a_runtime_propel_did_not_install_stays() {
         "{}",
         o.err
     );
-    assert!(t.runner.calls().is_empty(), "never run");
+    assert!(!touched(&t), "only looked at");
     assert!(on_path.exists());
 }
 
@@ -801,11 +809,11 @@ fn a_running_session_blocks_removal() {
         let o = t.run(args);
         assert_eq!(o.code, 13, "{o:?}");
         let says = format!(
-            "'propel dev' still runs in {}\n  Run 'propel dev stop' there",
+            "'propel dev' still runs in {}\n  End it with 'propel dev stop' there, or Ctrl-C in its terminal. Or",
             shop.display()
         );
         assert!(o.err.contains(&says), "{}", o.err);
-        assert!(t.prompt.asked().is_empty() && t.runner.calls().is_empty());
+        assert!(t.prompt.asked().is_empty() && !touched(&t));
         assert!(t.root().module_dir("dev").exists());
         assert!(t.root().path().join("dev-cache/sessions").exists());
         let e = t.run(&[args, &["--yes", "--json"]].concat()).err_json();
@@ -814,7 +822,11 @@ fn a_running_session_blocks_removal() {
 
         let o = t.run(&[args, &["--yes", "--force"]].concat());
         assert_eq!(o.code, 0, "{o:?}");
-        assert!(o.err.contains("⚠  'propel dev' still runs in"), "{}", o.err);
+        let warning = format!(
+            "⚠  'propel dev' still runs in {}. What changed in its world may be lost\n",
+            shop.display()
+        );
+        assert!(o.err.contains(&warning), "{}", o.err);
         assert!(!t.root().module_dir("dev").exists());
     }
     // Another module goes: not the last one, and then the last one with the runtime.
@@ -825,4 +837,96 @@ fn a_running_session_blocks_removal() {
     t.installed_module(&mut s, "host", "0.1.0", "0.2.0");
     t.save_state(&s);
     assert_eq!(t.run(&["uninstall", "host", "--yes"]).code, 13);
+}
+
+/// Whether the runtime was asked for more than a look.
+fn touched(t: &TestEnv) -> bool {
+    let looks = |c: &String| c.starts_with("connect ") || c.starts_with("ls ");
+    !t.runner.engine_calls().iter().all(looks)
+}
+
+#[test]
+fn a_session_that_may_run_blocks_removal() {
+    for args in [&["uninstall", "dev"][..], &["uninstall", "--all", "--yes"]] {
+        let t = two_modules();
+        let shop = t.listed_project("shop", "dev-0123456789ab");
+        std::fs::remove_dir_all(&shop).unwrap();
+        let o = t.run(args);
+        assert_eq!(o.code, 13, "{o:?}");
+        let says = format!("'propel dev' may still run in {}\n", shop.display());
+        assert!(o.err.contains(&says), "{}", o.err);
+        assert!(t.root().path().join("dev-cache/sessions").exists() && !touched(&t));
+        assert_eq!(t.run(&[args, &["--force"]].concat()).code, 0);
+    }
+}
+
+/// Released versions of Propel Dev don't list theirs.
+#[test]
+fn a_server_of_an_unlisted_session_blocks_removal() {
+    let awake = |servers: serde_json::Value| {
+        let t = two_modules();
+        t.runner.on_engine("connect", |_| {
+            Output::ok(
+                r#"{"api":1,"running":true,"endpoint":"unix:/r/propel.sock","engine":{"version":"0.2.0","build_id":"b"}}"#,
+            )
+        });
+        t.runner.on_engine("ls", move |_| Output::ok(servers.to_string()));
+        t
+    };
+    let servers = serde_json::json!([
+        { "id": "ins_1", "name": "lab", "owner": "box", "state": "ready" },
+        { "id": "ins_2", "name": "dev-0123456789ab", "state": "ready" },
+    ]);
+    let t = awake(servers.clone());
+    let o = t.run(&["uninstall", "dev"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert!(
+        o.err.contains("'propel dev' may still run on dev-0123456789ab\n"),
+        "{}",
+        o.err
+    );
+    assert!(
+        o.err.contains("'propel stop NAME' ends a server that is left"),
+        "{}",
+        o.err
+    );
+    assert!(t.root().module_dir("dev").exists());
+    let e = t.run(&["uninstall", "dev", "--json"]).err_json();
+    assert_eq!(
+        e["error"]["details"]["servers"],
+        serde_json::json!(["dev-0123456789ab"])
+    );
+    // With a session that is listed, and has another server.
+    let (web, _lock) = t.session("web", "dev-ba9876543210", serde_json::json!({ "working": true }));
+    let o = t.run(&["uninstall", "dev", "--force"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let warning = format!(
+        "still runs in {}. 'propel dev' may still run on dev-0123456789ab. What changed",
+        web.display()
+    );
+    assert!(o.err.contains(&warning), "{}", o.err);
+
+    // Boxes don't need it, and nobody asks for another module.
+    let t = awake(serde_json::json!([servers[0]]));
+    assert_eq!(t.run(&["uninstall", "dev"]).code, 0);
+    let t = awake(servers);
+    assert_eq!(t.run(&["uninstall", "host"]).code, 0);
+    assert!(t.runner.engine_calls().is_empty());
+
+    // A runtime that doesn't tell.
+    let t = two_modules();
+    t.runner.on_engine("connect", |_| Output {
+        timed_out: true,
+        ..Output::default()
+    });
+    let o = t.run(&["uninstall", "dev"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert!(
+        o.err
+            .contains("Can't tell whether a 'propel dev' still runs: the Propel runtime doesn't answer\n"),
+        "{}",
+        o.err
+    );
+    assert!(t.root().module_dir("dev").exists());
+    assert_eq!(t.run(&["uninstall", "dev", "--force"]).code, 0);
 }

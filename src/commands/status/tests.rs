@@ -308,14 +308,24 @@ fn sessions_have_lines_of_their_own() {
     let v = t.run(&["status", "--json"]).json();
     let projects: Vec<_> = (0..3).map(|i| v["servers"][i]["project"].clone()).collect();
     assert_eq!(json!(projects), json!([null, shop, null]));
+    let list = t.root().path().join("dev-cache/sessions");
+    let entry = |project: &str| {
+        let name = [
+            (shop, "dev-0123456789ab-shop"),
+            (lobby, "dev-ba9876543210-lobby"),
+            (web, "dev-aaaaaaaaaaaa-web"),
+        ];
+        let name = name.iter().find(|x| x.0 == project).unwrap().1;
+        list.join(format!("{name}.json"))
+    };
     assert_eq!(
         v["sessions"],
         json!([
-            { "project": lobby, "state": "failed", "doing": null, "server": null, "address": null,
+            { "project": lobby, "entry": entry(lobby), "runs": true, "state": "failed", "doing": null, "server": null, "address": null,
               "problem": { "code": "build_failed", "message": "The build failed\n…" } },
-            { "project": shop, "state": "ready", "doing": null, "server": "ins_2", "address": address,
+            { "project": shop, "entry": entry(shop), "runs": true, "state": "ready", "doing": null, "server": "ins_2", "address": address,
               "problem": null },
-            { "project": web, "state": "working", "doing": "Building the snapshot", "server": null,
+            { "project": web, "entry": entry(web), "runs": true, "state": "working", "doing": "Building the snapshot", "server": null,
               "address": null, "problem": null },
         ])
     );
@@ -352,4 +362,34 @@ fn sessions_without_a_runtime_that_is_awake() {
     let o = t.run(&["status"]);
     assert!(!o.out.contains("No servers are running"), "{}", o.out);
     assert_eq!(t.run(&["status", "--json"]).json()["memory_mib"], 0);
+}
+
+/// Listed, with the way to have it off the list.
+#[test]
+fn one_that_may_still_run_is_not_known() {
+    let t = busy();
+    let shop = t.listed_project("shop", "dev-0123456789ab");
+    std::fs::remove_dir_all(&shop).unwrap();
+    let entry = t.root().path().join("dev-cache/sessions/dev-0123456789ab.json");
+    let o = t.run(&["status"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let line = format!("{}  -        1.5 GiB  not known\n", shop.display());
+    assert!(o.out.contains(&line), "{}", o.out);
+    let hint = format!(
+        "Whether one still runs in {} can't be told. If none does, delete {}\n",
+        shop.display(),
+        entry.display()
+    );
+    assert!(o.err.contains(&hint), "{}", o.err);
+    assert!(!o.err.contains("Not known: it has"), "{}", o.err);
+    let v = t.run(&["status", "--json"]).json();
+    assert_eq!(
+        v["sessions"],
+        json!([{ "project": shop, "entry": entry, "runs": null, "state": null, "doing": null,
+                 "problem": null, "server": null, "address": null }])
+    );
+    // Its file is of no use.
+    std::fs::write(&entry, "").unwrap();
+    let o = t.run(&["status"]);
+    assert!(o.out.contains(entry.to_str().unwrap()), "{}", o.out);
 }

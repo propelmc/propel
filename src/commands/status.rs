@@ -12,9 +12,10 @@
 //!
 //! `--json` prints `{"schema": "propel.status/v1", "runtime": {"version", "running"} | null, "memory_mib",
 //! "servers": [{"id", "name", "owner", "project", "state", "memory_mib", "address", "created_at"}],
-//! "sessions": [{"project", "state", "doing", "problem": {"code", "message"} | null, "server", "address"}],
+//! "sessions": [{"project", "entry", "runs", "state", "doing", "problem": {"code", "message"} | null, "server", "address"}],
 //! "snapshots": [{"owner", "count", "bytes"}]}`; what isn't known is `null`. A session's `state` is `ready`,
-//! `working` or `failed`, and its `server` one of `servers`, which has the session's `project`.
+//! `working` or `failed`, and its `server` one of `servers`, which has the session's `project`. `runs` is `true`,
+//! or `null` if that can't be told: then `entry` is the file to delete if it doesn't.
 
 use super::Run;
 use crate::error::Result;
@@ -59,7 +60,7 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
                 "id": x.server.id,
                 "name": x.server.name(),
                 "owner": x.server.owner(),
-                "project": x.session.map(|s| &s.project),
+                "project": x.session.and_then(|s| s.project.as_ref()),
                 "state": x.server.state,
                 "memory_mib": x.memory_mib,
                 "address": x.server.address(),
@@ -156,16 +157,16 @@ fn show_sessions(r: &mut Run, sessions: &[Session], servers: &[Server], rows: &[
         // Also the server that is to be the next one.
         let own = rows
             .iter()
-            .filter(|x| x.session.is_some_and(|o| o.project == s.project));
+            .filter(|x| x.session.is_some_and(|o| o.entry == s.entry));
         let state = match s.state(servers) {
             State::Ready => "ready".to_owned(),
             State::Working(None) => "working".to_owned(),
-            State::Working(Some(doing)) => format!("working: {}", printable(doing)),
-            State::Failed(p) => format!("failed: {}", printable(&p.message)),
+            State::Working(Some(doing)) => format!("working: {}", first_line(doing)),
+            State::Failed(p) => format!("failed: {}", first_line(&p.message)),
             State::Unknown => "not known".to_owned(),
         };
         [
-            s.folder(),
+            s.place(),
             s.address(servers).map_or_else(none, printable),
             Some(promised(own)).filter(|m| *m > 0).map_or_else(none, mib),
             state,
@@ -173,13 +174,27 @@ fn show_sessions(r: &mut Run, sessions: &[Session], servers: &[Server], rows: &[
     };
     table(r, sessions.iter().map(line), SESSIONS);
     r.ui.end_block();
-    if sessions.iter().any(|s| s.state(servers) == State::Unknown) {
+    if sessions
+        .iter()
+        .any(|s| s.runs && s.state(servers) == State::Unknown)
+    {
         r.ui.hint(
             "Not known: it has only just begun, is of another version, or runs in a container, on another \
              machine or with another runtime",
         );
     }
+    for s in sessions.iter().filter(|s| !s.runs) {
+        r.ui.hint(&format!(
+            "Whether one still runs in {} can't be told. If none does, delete {}",
+            s.place(),
+            printable(&s.entry.to_string_lossy())
+        ));
+    }
     r.ui.hint("'propel dev stop' in a session's folder saves its world and ends it");
+}
+
+fn first_line(text: &str) -> String {
+    printable(text.lines().next().unwrap_or_default())
 }
 
 fn session_json(s: &Session, servers: &[Server]) -> Value {
@@ -198,6 +213,8 @@ fn session_json(s: &Session, servers: &[Server]) -> Value {
     };
     json!({
         "project": s.project,
+        "entry": s.entry.to_string_lossy(),
+        "runs": s.runs.then_some(true),
         "state": state,
         "doing": doing,
         "problem": problem,

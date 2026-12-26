@@ -136,7 +136,14 @@ fn no_server_ends_under_a_session() {
     assert_eq!(v["sessions"], json!([shop, web]));
     assert_eq!(v["left"][0]["id"], "ins_2");
 
+    let entry = t
+        .root()
+        .path()
+        .join("dev-cache/sessions/dev-0123456789ab-shop.json");
     for name in ["dev-0123456789ab", "ins_2"] {
+        // Nobody is asked about what is refused anyway.
+        assert_eq!(t.run(&["stop", name]).code, 13);
+        assert!(t.prompt.asked().is_empty());
         let o = t.run(&["stop", name, "--yes"]);
         assert_eq!(o.code, 13, "{o:?}");
         let says = format!(
@@ -147,7 +154,7 @@ fn no_server_ends_under_a_session() {
     }
     let e = t.run(&["stop", "ins_2", "--yes", "--json"]).err_json();
     assert_eq!(e["error"]["code"], "in_use");
-    assert_eq!(e["error"]["details"]["project"], json!(shop));
+    assert_eq!(e["error"]["details"], json!({ "project": shop, "entry": entry }));
     assert_eq!(ended(&t), ["ins_1", "ins_1"]);
 
     // Killed: its server is still there, and nobody saves its world any more.
@@ -164,6 +171,47 @@ fn no_server_ends_under_a_session() {
         "{}",
         o.err
     );
+}
+
+#[test]
+fn no_server_ends_under_a_session_that_may_run() {
+    let t = busy();
+    let shop = t.listed_project("shop", "dev-0123456789ab");
+    let entry = t.root().path().join("dev-cache/sessions/dev-0123456789ab.json");
+    std::fs::remove_dir_all(&shop).unwrap();
+    let says = |place: &std::path::Path| {
+        format!(
+            "'propel dev' may still run on dev-0123456789ab in {}, and only it can save the world\n  If it does, \
+             end it with 'propel dev stop'. If not, delete {} and run this again",
+            place.display(),
+            entry.display()
+        )
+    };
+    for args in [&["stop", "ins_2"][..], &["stop", "ins_2", "--yes"]] {
+        let o = t.run(args);
+        assert_eq!(o.code, 13, "{o:?}");
+        assert!(o.err.contains(&says(&shop)), "{}", o.err);
+    }
+    let v = t.run(&["stop", "--all", "--json"]).json();
+    assert_eq!(
+        (&v["sessions"], &v["left"][0]["id"]),
+        (&json!([]), &json!("ins_2"))
+    );
+    let o = t.run(&["stop", "--all"]);
+    assert!(
+        o.err.contains("may still run on them: dev-0123456789ab."),
+        "{}",
+        o.err
+    );
+    // Where its file doesn't tell the folder either.
+    std::fs::write(&entry, "{").unwrap();
+    let o = t.run(&["stop", "ins_2", "--yes"]);
+    assert!(o.err.contains(&says(&entry)), "{}", o.err);
+    assert!(!ended(&t).contains(&"ins_2".to_owned()) && t.prompt.asked().is_empty());
+    // As it says.
+    std::fs::remove_file(&entry).unwrap();
+    assert_eq!(t.run(&["stop", "ins_2", "--yes"]).code, 0);
+    assert!(ended(&t).contains(&"ins_2".to_owned()));
 }
 
 /// The user agreed to end what a killed session had left.

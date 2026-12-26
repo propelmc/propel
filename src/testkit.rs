@@ -1029,11 +1029,11 @@ impl Locked {
 }
 
 impl TestEnv {
-    /// The folder of project `name`, listed as one with a session whose server is called `server`. Nothing in
-    /// it says that one runs.
+    /// The folder of project `name`, listed as one with a session whose server is called `server`. It was killed.
     pub fn listed_project(&self, name: &str, server: &str) -> PathBuf {
         let project = self.dir.path().join("projects").join(name);
         std::fs::create_dir_all(project.join(".propel")).unwrap();
+        std::fs::write(project.join(".propel/session.lock"), "").unwrap();
         let list = self.root().path().join("dev-cache/sessions");
         std::fs::create_dir_all(&list).unwrap();
         let entry = serde_json::json!({ "project": project });

@@ -63,10 +63,11 @@ seconds; `prune` does wake it. Whose a server is it says itself (`owner`), else 
 does. `propel` ends only what belongs to its modules; another program's server ends only by its name and after a
 question.
 
-The sessions of `propel dev` are found by the files that they leave in `<root>/dev-cache/sessions`, and only read:
-the project's `.propel/session.lock` says whether one runs, `.propel/session.json` what it is at (sessions.rs).
-`stop` never ends a server under one, as only the session can save its world: it names the folder for
-`propel dev stop`.
+The sessions of `propel dev` are found by the files that they leave in `<root>/dev-cache/sessions`, and only
+read: the project's `.propel/session.lock` says whether one runs, `.propel/session.json` what it is at
+(sessions.rs). There are three answers: it runs, it is over, or that can't be told (its folder was moved, or
+doesn't answer). `stop` never ends a server under the first or the last, as only the session can save its
+world: it names the folder for `propel dev stop`, and the file to delete if no session is there any more.
 
 `prune` removes only snapshots that a module can make again (`Snapshot::owner`): of one that was taken of a
 running server, holds a volume's memory or is of a kind it doesn't know, it says that it stays. `runtime
@@ -74,7 +75,7 @@ logs` and `runtime stop` go by where the runtime runs (systemd, WSL, a socket) a
 
 ## Removal
 
-`uninstall` refuses while a `propel dev` session runs (`--force` goes on). It removes the runtime before the
+`uninstall` refuses while a `propel dev` session runs or may (`--force` goes on). It removes the runtime before the
 modules (a refusal over running servers keeps everything) and only the runtime `propel` installed. A
 module's cache goes with it; what it keeps for the user that can't be made again (`box-saved/`) stays, as do
 the dev worlds in the projects, and the output says so. `--all` removes what `propel` put in `<root>`

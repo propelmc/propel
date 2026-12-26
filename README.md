@@ -59,9 +59,9 @@ propel uninstall dev      # remove a module and its cache (`--all`: remove Prope
 
 `propel`'s own commands take `--json` (one JSON object on stdout, or an error as JSON on stderr), `-q` (only results, warnings and errors) and `-v`, before or after the command. What you asked for goes to stdout; progress, hints, warnings and errors go to stderr. The exit code says what kind of thing went wrong: see [the table](docs/module-contract.md#exit-codes).
 
-`propel status` shows each `propel dev` session with its project's folder, what it is at and where to join. `propel dev stop` in that folder saves its world and ends it. `propel stop` never ends a server that a session runs on, as its world would be lost.
+`propel status` shows each `propel dev` session with its project's folder, what it is at and where to join. `propel dev stop` in that folder saves its world and ends it. `propel stop` never ends a server that a session runs on, as its world would be lost. If `propel` can't tell whether one still runs, for example because its folder was moved, it says so, and which file to delete if none does.
 
-`propel uninstall` ends with an error while a session runs. It leaves the worlds of `propel dev` in your projects. It also leaves the servers that you saved with `propel box snapshot`, and says where they are: in `box-saved` in Propel's home. To remove them, use `propel box prune NAME` before, or delete that folder.
+`propel uninstall` ends with an error while a session runs or may still run; `--force` goes on. It leaves the worlds of `propel dev` in your projects. It also leaves the servers that you saved with `propel box snapshot`, and says where they are: in `box-saved` in Propel's home. To remove them, use `propel box prune NAME` before, or delete that folder.
 
 `propel prune` never removes what can't be made again, such as a snapshot that you took of a server you played on. It counts what stays.
 

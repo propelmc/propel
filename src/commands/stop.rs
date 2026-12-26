@@ -7,9 +7,9 @@
 //!
 //! **No server ends under a `propel dev` session**: only the session can save its world, and `propel dev stop`
 //! has it do that. So `--all` leaves every server of `propel dev` and names the sessions, and `NAME` is refused
-//! while its session runs (`in_use`), looked up once more right before the end. A server without one that is
-//! known (sessions.rs) ends by its name, after a question that says what is lost: a killed session left it, or
-//! an older version runs on it.
+//! while its session runs or may (`in_use`; sessions.rs), looked up once more right before the end. A server
+//! that no session is listed for ends by its name, after a question that says what is lost: a killed session
+//! left it, or an older version runs on it.
 //!
 //! While the question is open, a reload or a reset may put another server in the place of one. The answer was
 //! meant for that one too, so it ends in its stead, once. A session's older server isn't meant: it was there
@@ -45,7 +45,10 @@ pub fn run(r: &mut Run, a: &StopArgs, state: &Result<Installed>) -> Result<u8> {
     go.iter().try_for_each(|s| not_in_session(&r.ctx.root, s))?;
     let sessions = match a.name {
         Some(_) => Vec::new(),
-        None => sessions::find(&r.ctx.root),
+        // Of one that only may run, the server is named below.
+        None => (sessions::find(&r.ctx.root).into_iter())
+            .filter(|s| s.runs)
+            .collect(),
     };
     r.ui.header(&r.ctx.version);
     if !a.yes
@@ -93,10 +96,9 @@ pub fn run(r: &mut Run, a: &StopArgs, state: &Result<Installed>) -> Result<u8> {
             "Nothing was stopped"
         });
     }
-    if !sessions.is_empty() {
+    if let Some(s) = sessions::sentence(&sessions) {
         r.ui.hint(&format!(
-            "'propel dev' still runs in {}. 'propel dev stop' there saves its world and ends it",
-            sessions::folders(&sessions)
+            "{s}. 'propel dev stop' there saves its world and ends it"
         ));
     }
     let of_no_session = left.iter().filter(|s| !sessions.iter().any(|x| x.has(s)));
@@ -117,7 +119,7 @@ pub fn run(r: &mut Run, a: &StopArgs, state: &Result<Installed>) -> Result<u8> {
     Ok(0)
 }
 
-/// An error if a session runs on `s`.
+/// An error if a session runs on `s`, or if that can't be told of the one that did.
 fn not_in_session(root: &Root, s: &Server) -> Result<()> {
     if s.owner() != Some(DEV) {
         return Ok(());
@@ -125,16 +127,20 @@ fn not_in_session(root: &Root, s: &Server) -> Result<()> {
     let Some(of) = sessions::find(root).into_iter().find(|x| x.has(s)) else {
         return Ok(());
     };
-    let folder = of.folder();
-    Err(Error::new(
-        code::IN_USE,
-        format!(
-            "'propel dev' runs on {} in {folder}, and only it can save the world",
-            s.name()
-        ),
-    )
-    .with_hint("Run 'propel dev stop' in that folder")
-    .with_field("project", json!(of.project)))
+    let (name, place) = (s.name(), of.place());
+    let e = if of.runs {
+        let m = format!("'propel dev' runs on {name} in {place}, and only it can save the world");
+        Error::new(code::IN_USE, m).with_hint("Run 'propel dev stop' in that folder")
+    } else {
+        let m = format!("'propel dev' may still run on {name} in {place}, and only it can save the world");
+        Error::new(code::IN_USE, m).with_hint(format!(
+            "If it does, end it with 'propel dev stop'. If not, delete {} and run this again",
+            sessions::printable(&of.entry.to_string_lossy())
+        ))
+    };
+    Err(e
+        .with_field("project", json!(of.project))
+        .with_field("entry", json!(of.entry.to_string_lossy())))
 }
 
 /// Ends `s`, or what has taken its place; `None` if neither is there any more.
