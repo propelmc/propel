@@ -306,7 +306,7 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
                      with --force: what changed in its world may be lost then"
                 ))
                 .with_field("sessions", json!(places))
-                .with_field("servers", json!(unlisted?)));
+                .with_field("servers", json!(unlisted.ok())));
         }
         unlisted?;
         r.ui.header(&ctx.version);

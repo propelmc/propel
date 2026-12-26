@@ -938,5 +938,11 @@ fn a_server_of_an_unlisted_session_blocks_removal() {
         o.err
     );
     assert!(t.root().module_dir("dev").exists());
+    // What is known is said.
+    let (shop, _lock) = t.session("shop", "dev-0123456789ab", serde_json::json!({ "working": true }));
+    let e = t.run(&["uninstall", "dev", "--json"]).err_json();
+    assert_eq!(e["error"]["code"], "in_use");
+    let details = serde_json::json!({ "sessions": [shop], "servers": null });
+    assert_eq!(e["error"]["details"], details);
     assert_eq!(t.run(&["uninstall", "dev", "--force"]).code, 0);
 }

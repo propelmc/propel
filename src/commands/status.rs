@@ -187,7 +187,7 @@ fn show_sessions(r: &mut Run, sessions: &[Session], servers: &[Server], rows: &[
         r.ui.hint(&format!(
             "Whether one still runs in {} can't be told. If none does, delete {}",
             s.place(),
-            printable(&s.entry.to_string_lossy())
+            s.file()
         ));
     }
     r.ui.hint("'propel dev stop' in a session's folder saves its world and ends it");

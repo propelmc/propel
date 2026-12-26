@@ -7,8 +7,8 @@
 //! user without the right to it nothing, and then `sudo` reads it.
 //!
 //! `stop` names the servers that end with the runtime, and the sessions of `propel dev` that run on them, and
-//! asks; if they can't be known, the question says why. `--force` skips it, and warns of the sessions. Where systemd runs it, its socket stays, so that the next command starts it again.
-//! Elsewhere the process that listens on the socket gets SIGTERM, on which it saves the worlds in volumes and
+//! asks; if they can't be known, the question says why. `--force` skips it, and warns of the sessions.
+//! Where systemd runs it, its socket stays, so that the next command starts it again. Elsewhere the process that listens on the socket gets SIGTERM, on which it saves the worlds in volumes and
 //! ends its servers first, and SIGKILL if it doesn't go. It gets neither if its program isn't the runtime.
 //! `--json` prints `{"schema": "propel.runtime-stop/v1", "stopped", "servers": [names] | null}`.
 
