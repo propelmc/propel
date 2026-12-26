@@ -308,7 +308,6 @@ fn sessions_have_lines_of_their_own() {
     let v = t.run(&["status", "--json"]).json();
     let projects: Vec<_> = (0..3).map(|i| v["servers"][i]["project"].clone()).collect();
     assert_eq!(json!(projects), json!([null, shop, null]));
-    let list = t.root().path().join("dev-cache/sessions");
     let entry = |project: &str| {
         let name = [
             (shop, "dev-0123456789ab-shop"),
@@ -316,7 +315,7 @@ fn sessions_have_lines_of_their_own() {
             (web, "dev-aaaaaaaaaaaa-web"),
         ];
         let name = name.iter().find(|x| x.0 == project).unwrap().1;
-        list.join(format!("{name}.json"))
+        t.entry(name)
     };
     assert_eq!(
         v["sessions"],
