@@ -125,6 +125,7 @@ sees.
    `--version` are always text.
 6. Colours and moving lines only on a terminal. No colours with `NO_COLOR`.
 7. `-q` prints only results, warnings and errors, also with `--json`. `-v` adds the runtime's own words.
+8. A warning about a snapshot is said each time the snapshot is used, not only when it is built.
 
 ## Errors
 
@@ -192,7 +193,8 @@ sees.
    | `pid` | The session's process |
    | `pid_since` | When that process began, in milliseconds since 1970. Name or signal `pid` only if a process with that id runs here that began then (within 2 s): in a container the ids are others, and they come again |
    | `kept` | `world` or `data`: the last reload was to start that over and did not, as no new server came or nobody waited any more |
-   | `started_over` | `world` or `data`, only beside a `problem` or without a `server`: the last reload had started that over before it failed |
+   | `started_over` | `world` or `data`: the last reload has started that over, also if it failed after that |
+   | `started_over_plugins` | Beside `started_over` = `data`: a list of the plugins that had the data. Empty where no other plugin had any |
    | `options` | What the session was started with: the names of the options with their values, `""` for one without. `--fresh-world` and `--refresh` only until the first start is over |
    | `start_problem` | Why a session in the background has ended before it ever was ready: `code`, `message` and `lines`, as in `problem`. It is only there once that session is over. `problem` beside it says that the world is lost, too |
 
