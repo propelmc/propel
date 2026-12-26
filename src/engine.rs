@@ -71,6 +71,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("propel-engine doctor", "propel doctor"),
     ("propel-engine version", "propel version"),
     ("propel-engine kill", "propel status"),
+    ("propel-engine serve", "the Propel runtime"),
     ("propel-engine ls", "propel status"),
     ("propel-engine snapshots ls", "propel status"),
     ("propel-engine snapshots prune", "propel prune"),

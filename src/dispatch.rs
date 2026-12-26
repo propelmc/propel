@@ -170,10 +170,18 @@ pub fn override_var(name: &str) -> String {
     format!("{OVERRIDE_PREFIX}{}", name.to_ascii_uppercase().replace('-', "_"))
 }
 
+/// The module `name` that the variable `var` has `propel` run from `program`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Override {
+    pub name: String,
+    pub var: String,
+    pub program: String,
+}
+
 /// The non-empty `PROPEL_MODULE_<NAME>` variables in `env` that some `propel <name>` would
-/// honor, sorted: `(variable, value)`.
-pub fn module_overrides(env: &Env) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = env
+/// honor, sorted.
+pub fn module_overrides(env: &Env) -> Vec<Override> {
+    let mut out: Vec<Override> = env
         .iter()
         .filter_map(|(k, v)| {
             let k = k.to_str()?;
@@ -184,7 +192,11 @@ pub fn module_overrides(env: &Env) -> Vec<(String, String)> {
             };
             let name = upper.strip_prefix(OVERRIDE_PREFIX)?.to_ascii_lowercase();
             let honored = valid_module_name(&name) && !reserved(&name) && override_var(&name) == upper;
-            (honored && !v.is_empty()).then(|| (k.to_owned(), v.to_string_lossy().into_owned()))
+            (honored && !v.is_empty()).then(|| Override {
+                name,
+                var: k.to_owned(),
+                program: v.to_string_lossy().into_owned(),
+            })
         })
         .collect();
     out.sort();

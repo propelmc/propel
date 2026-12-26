@@ -1,5 +1,6 @@
 //! `propel doctor [--json]` (spec §3.4): one check list over three layers. Exit 0 when nothing
-//! fails (warnings included), 1 when a check fails.
+//! fails (warnings included), 1 when a check fails, and if the runtime can't be reached, the exit code that
+//! every module ends with then (13; 14 if `--host` or `PROPEL_HOST` isn't an address).
 //!
 //! 1. **Platform:** `installed.json` reads; `<root>/bin` is on `PATH` (however spelled: symlinks
 //!    resolved); on Unix with `<root>/bin/propel` there (a custom home too: paths.rs), a new
@@ -11,7 +12,10 @@
 //!    module's `(api, min)`; `PROPEL_ENGINE` and the `PROPEL_MODULE_*` overrides dispatch honors
 //!    (not `PROPEL_MODULE_ENGINE`, a built-in's or an invalid name's), as info.
 //! 2. **Runtime:** `<engine> doctor --json` (its rows, remedies in `propel` terms) and
-//!    `<engine> connect --no-start --json`, which never wakes a sleeping VM or daemon.
+//!    `<engine> connect --no-start --json`, which never wakes a sleeping VM or daemon. It asks the runtime
+//!    that every module will: the one that `--host` or `PROPEL_HOST` names, if any. Nothing starts that one,
+//!    so it has to run (servers.rs `look`). One reached over the network is on another machine, or in a VM,
+//!    so what `<engine> doctor` says of this machine doesn't count for it.
 //! 3. **Modules:** each module installed with `"doctor": true` runs `<entry> --doctor --json`
 //!    (10 s at most, with the handoff environment). Its stdout is `{"checks": [...]}` of rows
 //!    shaped as the engine's: `{id, title, status: pass|warn|fail|skip, summary, fix?, detail?}`
@@ -27,7 +31,7 @@ use super::Run;
 use crate::ctx::Os;
 use crate::dispatch::{self, EngineSource, ModuleBin, resolve_engine, resolve_module};
 use crate::engine::{self, Engine, translate};
-use crate::error::{Result, code};
+use crate::error::{Error, Result, code};
 use crate::fsx;
 use crate::manifest;
 use crate::paths::validate_version;
@@ -189,13 +193,13 @@ fn platform(r: &Run, state: &Result<Installed>) -> Vec<Row> {
         ));
     }
     let overrides = dispatch::module_overrides(&ctx.env);
-    for (k, v) in overrides {
+    for o in overrides {
         rows.push(row(
             "platform",
             "override.module",
-            &k,
+            &o.var,
             Status::Info,
-            format!("runs {v}"),
+            format!("runs {}", o.program),
         ));
     }
     rows
@@ -309,19 +313,29 @@ fn compat(r: &Run, s: &Installed) -> Row {
     }
 }
 
-fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
+/// The runtime's rows, and the exit code of what is wrong if it can't be reached.
+fn runtime(r: &Run, state: &Result<Installed>) -> (Vec<Row>, Option<u8>) {
     let ctx = r.ctx;
+    let host = r.global.host.as_deref();
     let Some(bin) = resolve_engine(ctx, state.as_ref().ok()) else {
-        return vec![row(
-            "runtime",
-            "installed",
-            "Propel runtime",
-            Status::Info,
-            "not installed (it comes with the first module)",
-        )];
+        let not = |status, what: String| row("runtime", "installed", "Propel runtime", status, what);
+        return match host {
+            None => {
+                let what = "not installed (it comes with the first module)".to_owned();
+                (vec![not(Status::Info, what)], None)
+            }
+            Some(h) => {
+                let from = r.global.host_from();
+                let what = format!("not installed here, and without it nothing can ask {h} (from {from})");
+                let e = Error::unsupported(what);
+                let code = e.exit_code();
+                let fix = "propel install dev, or propel install box";
+                (vec![not(Status::Fail, e.message).fix(fix)], Some(code))
+            }
+        };
     };
     if bin.source == EngineSource::Managed && !bin.path.is_file() {
-        return vec![
+        let rows = vec![
             row(
                 "runtime",
                 "installed",
@@ -331,16 +345,31 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
             )
             .fix("propel update runtime"),
         ];
+        return (rows, None);
     }
-    let e = Engine::new(ctx, &bin.path).host(r.global.host.as_deref());
+    let engine = || Engine::new(ctx, &bin.path).host(host);
+    let found = servers::look(r, engine());
     let mut rows = Vec::new();
-    match e.doctor() {
-        Ok(rep) => {
+    // What the runtime needs of a machine, it needs of its own.
+    let elsewhere = host.filter(|h| !h.starts_with("unix:"));
+    let checks = elsewhere.is_none().then(|| engine().doctor());
+    match checks {
+        // An address that isn't one is said below.
+        None if found.as_ref().is_err_and(|e| e.code == code::INVALID_ARGUMENT) => {}
+        None => rows.push(row(
+            "runtime",
+            "doctor",
+            "Runtime checks",
+            Status::Skip,
+            "not run, as they are about this machine and the runtime is reached over the network",
+        )),
+        Some(Err(e)) if e.code == code::INVALID_ARGUMENT && found.is_err() => {}
+        Some(Ok(rep)) => {
             for c in rep["checks"].as_array().into_iter().flatten() {
                 rows.push(foreign("runtime", c));
             }
         }
-        Err(err) => rows.push(
+        Some(Err(err)) => rows.push(
             row(
                 "runtime",
                 "doctor",
@@ -351,7 +380,8 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
             .fix(err.hint.unwrap_or_else(|| "propel update runtime".to_owned())),
         ),
     }
-    rows.push(match e.within(servers::LOOK).connect_no_start() {
+    let unusable = found.as_ref().err().map(Error::exit_code);
+    rows.push(match found {
         Ok(c) if c.running => row(
             "runtime",
             "connect",
@@ -372,13 +402,14 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
         ),
         Err(err) => {
             let status = match err.code.as_str() {
-                code::VERSION_MISMATCH | "unauthorized" => Status::Warn,
+                // An update can bring the one on this machine in step, but not one that was named.
+                code::VERSION_MISMATCH | "unauthorized" if host.is_none() => Status::Warn,
                 _ => Status::Fail,
             };
             // Who reads this has just run what `DOCTOR` says.
             let hint = err.hint.filter(|h| h != engine::DOCTOR);
             let fix = hint.unwrap_or_else(|| {
-                let fix = if err.message == engine::HANGS {
+                let fix = if err.message.starts_with(engine::HANGS) {
                     "propel runtime stop (it starts again when needed; 'propel runtime logs' may show why)"
                 } else {
                     "propel update runtime"
@@ -388,7 +419,8 @@ fn runtime(r: &Run, state: &Result<Installed>) -> Vec<Row> {
             row("runtime", "connect", "Propel runtime", status, err.message).fix(fix)
         }
     });
-    rows
+    let failed = rows.last().is_some_and(|x| x.status == Status::Fail);
+    (rows, unusable.filter(|_| failed))
 }
 
 /// Module `name`'s own checks.
@@ -506,7 +538,7 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
     r.ui.header(&r.ctx.version);
     let sp = r.ui.spin("Checking…");
     let plat = platform(r, state);
-    let rt = runtime(r, state);
+    let (rt, unusable) = runtime(r, state);
     let mut mods: Vec<(String, Vec<Row>)> = Vec::new();
     if let Ok(s) = state {
         for (n, m) in &s.modules {
@@ -539,7 +571,10 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
         });
         r.ui.end_view();
     }
-    Ok(if failed == 0 { 0 } else { 1 })
+    Ok(match failed {
+        0 => 0,
+        _ => unusable.unwrap_or(1),
+    })
 }
 
 #[cfg(test)]

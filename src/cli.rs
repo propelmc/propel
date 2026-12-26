@@ -1,9 +1,9 @@
 //! The command line: clap's tree ([`Cli`]), the dynamic `--help` ([`command`]) and the bare
 //! `propel` overview ([`overview`]), styled as propel-dev's (spec §3.4, §3.5).
 //!
-//! `--help` lists two sections: **Commands**, one line per installed module (its `summary`
-//! from `installed.json`, or a one-line install hint when there is none) and, once `box` is
-//! installed, `run` beneath it ([`RUN_ABOUT`]), and **Platform**, the built-in commands. The bare
+//! `--help` lists two sections: **Commands**, one line per module (an installed one's `summary`
+//! from `installed.json`; one that a `PROPEL_MODULE_*` variable names, with that variable and its program;
+//! or a one-line install hint when there is none) and, once `box` is there, `run` beneath it ([`RUN_ABOUT`]), and **Platform**, the built-in commands. The bare
 //! overview lists the same. Any other first word, `run` included, is a module's
 //! (`external_subcommand`): everything after it is passed to the module verbatim (dispatch.rs),
 //! so `propel run --help` is `propel box run --help`, never clap's.
@@ -13,6 +13,7 @@ use crate::dispatch;
 use crate::state::Installed;
 use crate::ui::{Style, Ui, clap_styles};
 use clap::{Args, CommandFactory, Parser, Subcommand};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 pub const ABOUT: &str = "Propel: disposable Minecraft servers, one command for every module";
@@ -50,10 +51,20 @@ pub struct Global {
     /// The Propel runtime to use [default: $PROPEL_HOST]
     #[arg(long, global = true, value_name = "URL")]
     pub host: Option<String>,
+    /// Whether `host` is the environment's, not `--host`.
+    #[arg(skip)]
+    pub host_in_env: bool,
     /// Print the version
     // clap's own has the short form -V, and only before a command.
     #[arg(long, global = true, action = clap::ArgAction::Version)]
     pub version: Option<bool>,
+}
+
+impl Global {
+    /// What names `host`.
+    pub fn host_from(&self) -> &'static str {
+        if self.host_in_env { "PROPEL_HOST" } else { "--host" }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -191,21 +202,29 @@ pub struct ConfigArgs {
     pub idle_timeout: Option<String>,
 }
 
-/// The installed modules, with their summaries, sorted; `run` right after the module it runs.
-fn modules(state: Option<&Installed>) -> Vec<(String, String)> {
+/// The modules that `propel <name>` runs, sorted: an installed one with its summary, one from the environment
+/// with where it comes from. `run` right after the module it runs.
+fn modules(ctx: &Ctx, state: Option<&Installed>) -> Vec<(String, String)> {
+    let installed = state.iter().flat_map(|s| &s.modules);
+    let mut all: BTreeMap<String, String> = installed.map(|(n, m)| (n.clone(), m.summary.clone())).collect();
+    for o in dispatch::module_overrides(&ctx.env) {
+        all.insert(o.name, format!("{} (from {})", o.program, o.var));
+    }
     let mut out = Vec::new();
-    for (n, m) in state.iter().flat_map(|s| &s.modules) {
-        out.push((n.clone(), m.summary.replace(['{', '}'], "")));
-        if n == dispatch::RUN_MODULE {
+    for (n, about) in all {
+        let runs = n == dispatch::RUN_MODULE;
+        out.push((n, about.replace(['{', '}'], "")));
+        if runs {
             out.push((dispatch::RUN.to_owned(), RUN_ABOUT.to_owned()));
         }
     }
     out
 }
 
-/// The `--help` template: Commands (installed modules), Platform (built-ins), Options.
-fn template(style: Style, state: Option<&Installed>) -> String {
-    let mods = modules(state);
+/// The `--help` template: Commands (the modules), Platform (built-ins), Options.
+fn template(ctx: &Ctx, state: Option<&Installed>) -> String {
+    let style = Style { color: ctx.color };
+    let mods = modules(ctx, state);
     let width = mods
         .iter()
         .map(|(n, _)| n.len())
@@ -248,13 +267,13 @@ pub fn command(ctx: &Ctx, state: Option<&Installed>) -> clap::Command {
         .mut_subcommands(|c| c.display_name("propel"))
         .styles(clap_styles())
         .color(color)
-        .help_template(template(Style { color: ctx.color }, state))
+        .help_template(template(ctx, state))
 }
 
 /// Bare `propel`: propel-dev's overview layout.
-pub fn overview(ui: &mut Ui, version: &str, state: Option<&Installed>) {
-    ui.header(version);
-    let mods = modules(state);
+pub fn overview(ui: &mut Ui, ctx: &Ctx, state: Option<&Installed>) {
+    ui.header(&ctx.version);
+    let mods = modules(ctx, state);
     if mods.is_empty() {
         ui.status(NO_MODULES);
     }
@@ -326,6 +345,37 @@ mod tests {
         assert!(o.out.contains("Commands:\n  a-very-long-name  Long\n  dev               Live development for Minecraft plugins x\n"), "{}", o.out);
         assert!(o.out.contains("  install           Install a Propel module\n"));
         assert!(!o.out.contains(NO_MODULES));
+    }
+
+    /// Without one that is installed, and in the place of one that is.
+    #[test]
+    fn modules_of_the_environment_are_listed() {
+        let mut t = TestEnv::new();
+        t.env.set("PROPEL_MODULE_BOX", "/src/propel-box");
+        t.env.set("PROPEL_MODULE_DEV", "/src/{x}/propel-dev");
+        let from = "/src/propel-box (from PROPEL_MODULE_BOX)";
+        for installed in [false, true] {
+            if installed {
+                let mut s = Installed::default();
+                let old = crate::testkit::module_state("0.1.0", "Disposable servers");
+                s.modules.insert("box".into(), old);
+                t.save_state(&s);
+            }
+            let o = t.run(&["--help"]);
+            assert!(
+                o.out.contains(&format!(
+                    "Commands:\n  box        {from}\n  run        {RUN_ABOUT}\n  dev        /src/x/propel-dev (from PROPEL_MODULE_DEV)\n\nPlatform:\n"
+                )),
+                "{}",
+                o.out
+            );
+            let o = t.run(&[]);
+            assert!(o.out.contains(&format!("  ➜  box  {from}\n")), "{}", o.out);
+            let o = t.run(&["version"]);
+            let row = "  ➜  box  /src/propel-box from PROPEL_MODULE_BOX\n  ➜  dev  ";
+            assert!(o.out.contains(row), "{}", o.out);
+            assert!(!o.out.contains(NO_MODULES));
+        }
     }
 
     /// `run` is listed beneath `box` once Box is installed, in `--help` and the overview.

@@ -57,11 +57,13 @@ back and, when the previous one had been set up, its setup runs again (commands/
 ## What runs
 
 `status`, `stop`, `prune` and `runtime` are for everybody who has the runtime because of a module. They ask
-it through its machine CLI (`connect --no-start`, `ls`, `kill`, `snapshots`; servers.rs), so `propel` needs no
-HTTP client. Looking and stopping never wake a runtime, and one that doesn't answer is an error after ten
-seconds; `prune` does wake it. Whose a server is it says itself (`owner`), else its name or its snapshot's
-does. `propel` ends only what belongs to its modules; another program's server ends only by its name and after a
-question.
+it through its machine CLI (`connect --no-start`, `ls`, `kill`, `snapshots`; servers.rs), so `propel` needs
+no HTTP client. Looking and stopping never wake a runtime, and one that doesn't answer is an error after ten
+seconds; `prune` does wake it. The runtime's client also says "not running" of one that nothing will start:
+at an address that `--host` or `PROPEL_HOST` names, or a service that systemd has given up on. For `status`
+and `doctor` that is an error, with where the address comes from or the service's own last error. Whose a
+server is it says itself (`owner`), else its name or its snapshot's does. `propel` ends only what belongs to
+its modules; another program's server ends only by its name and after a question.
 
 The sessions of `propel dev` are found by the files that they leave in `<root>/dev-cache/sessions`, and only
 read: the project's `.propel/session.lock` says whether one runs, `.propel/session.json` what it is at

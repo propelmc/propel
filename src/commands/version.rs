@@ -1,6 +1,6 @@
 //! `propel version [--json]` (spec §3.4): this `propel`, the active engine (`version --json`:
 //! version and build id; on Linux also the root-owned system copy the service runs), and every
-//! installed module.
+//! installed module. One that a `PROPEL_MODULE_*` variable names is shown with it, but not in `--json`.
 //!
 //! `--json`: `{"schema": "propel.version/v1", "cli": {"version"}, "runtime": {"version",
 //! "build_id", "api", "source", "path", "system"} | null, "runtime_error": string?, "modules":
@@ -9,11 +9,12 @@
 use super::Run;
 use super::install;
 use crate::ctx::Os;
-use crate::dispatch::{EngineSource, resolve_engine};
+use crate::dispatch::{self, EngineSource, resolve_engine};
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::state::Installed;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
     let ctx = r.ctx;
@@ -95,11 +96,18 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
         r.ui.info("Runtime", &r.ui.style.dim("not installed"));
     }
     r.ui.end_block();
-    if st.modules.is_empty() {
+    let mut modules: BTreeMap<_, _> = (st.modules.iter())
+        .map(|(n, m)| (n.clone(), m.version.clone()))
+        .collect();
+    for o in dispatch::module_overrides(&ctx.env) {
+        let from = r.ui.style.dim(&format!("from {}", o.var));
+        modules.insert(o.name, format!("{} {from}", o.program));
+    }
+    if modules.is_empty() {
         r.ui.status(crate::cli::NO_MODULES);
     }
-    for (n, m) in &st.modules {
-        r.ui.info(n, &m.version);
+    for (n, what) in &modules {
+        r.ui.info(n, what);
     }
     r.ui.end_view();
     Ok(0)

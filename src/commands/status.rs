@@ -2,7 +2,7 @@
 //! them, and the snapshots on the disk (servers.rs says whose they are).
 //!
 //! It looks and never wakes a runtime. None installed and one that sleeps are answers, exit 0; one that
-//! doesn't answer is `daemon_unreachable`. A server that sleeps or has stopped has no memory promised.
+//! doesn't answer, or that nothing will start (servers.rs `look`), is `daemon_unreachable`. A server that sleeps or has stopped has no memory promised.
 //!
 //! A snapshot's owner is the module that can make it again; `runtime` is that of the runtime's own, `null` that
 //! of any other.
@@ -33,7 +33,7 @@ struct Row<'a> {
 }
 
 pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
-    let rt = servers::find(r, state)?;
+    let rt = servers::find_usable(r, state)?;
     let servers = rt.as_ref().map_or_else(|| Ok(Vec::new()), |rt| rt.servers())?;
     // Right after them: a session's server comes and goes with each reload.
     let sessions = sessions::find(&r.ctx.root);
