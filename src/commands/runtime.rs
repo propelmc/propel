@@ -18,7 +18,7 @@ use super::install::sudo_validate;
 use crate::cli::RuntimeCmd;
 use crate::ctx::{Ctx, Os};
 use crate::dispatch::{find_on_path, resolve_engine};
-use crate::engine::Engine;
+use crate::engine::{self, Engine};
 use crate::error::{Error, Result, code};
 use crate::process::{self, Cmd, Output};
 use crate::servers::{self, Server};
@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const UNIT: &str = "propel.service";
+const SOCKET_UNIT: &str = "propel.socket";
 const UNIT_FILE: &str = "/etc/systemd/system/propel.service";
 const SERVICE_SOCKET: &str = "/run/propel/propel.sock";
 /// Beside the socket of a runtime that no service manager started.
@@ -75,6 +76,57 @@ fn place(r: &Run) -> Result<Place> {
     } else {
         Place::Socket(socket)
     })
+}
+
+/// Whether systemd starts the runtime that a command here reaches, on its first request.
+pub fn is_service(r: &Run) -> bool {
+    matches!(place(r), Ok(Place::Service))
+}
+
+/// Why systemd doesn't get the service up, if it doesn't: its own last error, if this user may read the
+/// journal. After a few tries in a row systemd gives up on the service and closes its socket. `refused`: a
+/// request was just now, and got no answer.
+pub fn service_trouble(ctx: &Ctx, refused: bool) -> Option<Error> {
+    let ask = |program, args: &[&str]| {
+        let c = tool(ctx, program).ok()?.args(args).timeout(servers::LOOK);
+        let o = exec(ctx, &c).ok().filter(Output::success)?;
+        Some(o.stdout_str())
+    };
+    let state = |unit| {
+        let said = ask("systemctl", &["show", unit, "-p", "ActiveState,Result"])?;
+        let of = |key| said.lines().find_map(|l| l.strip_prefix(key)).map(str::to_owned);
+        Some((of("ActiveState=")?, of("Result=")? != "success"))
+    };
+    let (service, failed) = state(UNIT)?;
+    let (socket, _) = state(SOCKET_UNIT)?;
+    // One that failed once is tried again as long as its socket is there.
+    if service == "active" || (socket == "active" && !(refused && failed)) {
+        return None;
+    }
+    let start = format!("run 'sudo systemctl start {SOCKET_UNIT}'");
+    if !failed {
+        let m = format!("The Propel runtime can't start: its {SOCKET_UNIT} isn't active");
+        return Some(Error::new(code::DAEMON_UNREACHABLE, m).with_hint(format!("To start it, {start}")));
+    }
+    let of_unit = format!("_SYSTEMD_UNIT={UNIT}");
+    let log = ask("journalctl", &["-q", &of_unit, "-n", "50", "-o", "cat"]).unwrap_or_default();
+    let lines = || log.lines().map(str::trim).filter(|l| !l.is_empty());
+    let said = lines()
+        .rfind(|l| l.starts_with("error"))
+        .or_else(|| lines().next_back());
+    // `error[CODE]: MESSAGE`.
+    let said = said.map(|l| {
+        l.split_once(": ")
+            .filter(|_| l.starts_with("error"))
+            .map_or(l, |x| x.1)
+    });
+    let m = "The Propel runtime doesn't start";
+    let (m, look) = match said {
+        Some(s) => (format!("{m}: {}", engine::translate(s)), "has more"),
+        None => (format!("{m}: its service {UNIT} has failed"), "shows why"),
+    };
+    let hint = format!("'propel runtime logs' {look}. Once it is fixed, {start}");
+    Some(Error::new(code::DAEMON_UNREACHABLE, m).with_hint(hint))
 }
 
 pub fn run(r: &mut Run, c: &RuntimeCmd, state: &Result<Installed>) -> Result<u8> {

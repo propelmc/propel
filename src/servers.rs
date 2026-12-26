@@ -14,11 +14,11 @@
 //! by it. One that somebody took of a server they played on, or that holds a sleeping server's memory, isn't,
 //! whatever its name says, and neither is one of a kind that `propel` doesn't know.
 
-use crate::commands::Run;
+use crate::commands::{Run, runtime};
 use crate::ctx::Ctx;
 use crate::dispatch::resolve_engine;
 use crate::engine::{Connect, Engine};
-use crate::error::{Result, code};
+use crate::error::{Error, Result, code};
 use crate::manifest;
 use crate::state::Installed;
 use serde::Deserialize;
@@ -53,6 +53,65 @@ pub struct Runtime<'a> {
 /// The runtime as it is, never woken; `None` if there is none. An error if it doesn't answer.
 pub fn find<'a>(r: &Run<'a>, state: &Result<Installed>) -> Result<Option<Runtime<'a>>> {
     reach(r, state, |e| e.within(LOOK).connect_no_start())
+}
+
+/// [`find`], but an error also if the runtime can't be reached and won't start when it is needed ([`look`]).
+pub fn find_usable<'a>(r: &Run<'a>, state: &Result<Installed>) -> Result<Option<Runtime<'a>>> {
+    reach(r, state, |e| look(r, e))
+}
+
+/// The runtime that `e` reaches, as it is, never woken. The runtime's own client also says that one is only
+/// not running where nothing will ever start it: at an address that somebody named (`--host`, `PROPEL_HOST`)
+/// and nobody listens at, or as a service that has failed. That is an error here, which says where the address
+/// comes from, or why the service doesn't start.
+pub fn look(r: &Run, e: Engine) -> Result<Connect> {
+    let found = e.within(LOOK).connect_no_start();
+    if found.as_ref().is_ok_and(|c| c.running) {
+        return found;
+    }
+    let code = found.as_ref().err().map(|e| e.code.as_str());
+    let service = runtime::is_service(r);
+    if service
+        && matches!(code, None | Some(code::DAEMON_UNREACHABLE))
+        && let Some(e) = runtime::service_trouble(r.ctx, found.is_err())
+    {
+        return Err(e);
+    }
+    let Some(host) = &r.global.host else {
+        return found;
+    };
+    let from = r.global.host_from();
+    let without = if r.global.host_in_env {
+        "unset PROPEL_HOST"
+    } else {
+        "leave out --host"
+    };
+    let start = format!("Start the runtime there, or {without} to use the one on this machine");
+    Err(match found {
+        Ok(c) if service => return Ok(c),
+        Ok(_) => Error::new(
+            code::DAEMON_UNREACHABLE,
+            format!("No Propel runtime answers at {host} (from {from})"),
+        )
+        .with_hint(start),
+        Err(e) if e.code == code::INVALID_ARGUMENT => Error::invalid(format!(
+            "'{host}' (from {from}) isn't the address of a runtime: that is unix:PATH or http://HOST:PORT"
+        ))
+        .with_hint(format!(
+            "Correct it, or {without} to use the runtime on this machine"
+        )),
+        Err(mut e) => {
+            e.message = if e.message.contains(host.as_str()) {
+                format!("{} (the address is from {from})", e.message)
+            } else {
+                format!("{} at {host} (from {from})", e.message)
+            };
+            if e.code == code::DAEMON_UNREACHABLE {
+                e.hint = Some(start);
+            }
+            e
+        }
+    })
 }
 
 /// The runtime, awake.

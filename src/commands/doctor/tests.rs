@@ -105,7 +105,7 @@ fn warnings_and_failures() {
         )
     });
     let o = t.run(&["doctor"]);
-    assert_eq!(o.code, 1);
+    assert_eq!(o.code, 13);
     assert!(o.out.contains("✗  1 check failed"), "{}", o.out);
     assert!(o.out.contains("Propel runtime isn't running"), "{}", o.out);
     assert!(o.out.contains("propel update runtime"));
@@ -122,7 +122,7 @@ fn a_runtime_that_hangs_can_be_stopped() {
     let t = healthy();
     t.hanging();
     let o = t.run(&["doctor"]);
-    assert_eq!(o.code, 1, "{o:?}");
+    assert_eq!(o.code, 13, "{o:?}");
     assert!(
         o.out
             .contains("doesn't answer\n  propel runtime stop (it starts again"),
@@ -534,4 +534,231 @@ fn new_shells_not_checked() {
     t.platform.os = crate::ctx::Os::Windows;
     assert!(!rows(&t, &[]).iter().any(|x| x["id"] == "path.shell"));
     assert!(!t.runner.calls().iter().any(is_zsh));
+}
+
+const SLEEPS: &str =
+    r#"{"api":1,"running":false,"endpoint":"x","engine":{"version":"0.2.0","build_id":"b"}}"#;
+
+fn named(host: &str) -> TestEnv {
+    let mut t = healthy();
+    t.env.set("PROPEL_HOST", host);
+    t.runner.on_engine("connect", |_| Output::ok(SLEEPS));
+    t
+}
+
+/// Nothing starts a runtime that somebody named, so one that doesn't run isn't asleep.
+#[test]
+fn a_named_runtime_has_to_run() {
+    for host in ["unix:/nowhere/p.sock", "http://10.0.0.7:7171"] {
+        let t = named(host);
+        let says = format!("No Propel runtime answers at {host} (from PROPEL_HOST)");
+        let fix = "Start the runtime there, or unset PROPEL_HOST to use the one on this machine";
+        let o = t.run(&["doctor"]);
+        assert_eq!(o.code, 13, "{o:?}");
+        assert!(
+            o.out.contains(&format!("✗  Propel runtime  {says}\n  {fix}\n")),
+            "{}",
+            o.out
+        );
+        assert!(!o.out.contains("Propel is ready"), "{}", o.out);
+        let o = t.run(&["doctor", "--json"]);
+        assert_eq!((o.code, &o.json()["ok"]), (13, &json!(false)));
+        // It said that it was asleep, too.
+        let o = t.run(&["status"]);
+        assert_eq!(o.code, 13, "{o:?}");
+        assert!(o.err.contains(&format!("{says}\n  {fix}")), "{}", o.err);
+    }
+    // The option wins, and is named.
+    let o = named("unix:/a.sock").run(&["doctor", "--host", "unix:/b.sock"]);
+    assert_eq!(o.code, 13);
+    assert!(
+        o.out
+            .contains("at unix:/b.sock (from --host)\n  Start the runtime there, or leave out --host to"),
+        "{}",
+        o.out
+    );
+
+    let t = named("http://10.0.0.7:7171");
+    t.runner.on_engine("connect", |_| {
+        Output::ok(r#"{"api":1,"running":true,"endpoint":"http://10.0.0.7:7171","engine":{"version":"0.2.0","build_id":"b"},"backend":"firecracker"}"#)
+    });
+    // What this machine lacks doesn't matter there.
+    t.runner.on_engine("doctor", |_| Output {
+        code: Some(1),
+        ..Output::ok(r#"{"checks":[{"id":"kvm","title":"KVM","status":"fail","summary":"no /dev/kvm"}]}"#)
+    });
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(
+        o.out
+            .contains("Runtime checks: not run, as they are about this machine"),
+        "{}",
+        o.out
+    );
+    let mut t = t;
+    t.env.set("PROPEL_HOST", "unix:/run/user/1000/p.sock");
+    assert_eq!(t.run(&["doctor"]).code, 1);
+}
+
+/// systemd starts it, whoever names its socket.
+#[test]
+fn the_services_socket_may_be_named() {
+    let t = named("unix:/run/propel/propel.sock");
+    assert_eq!(t.run(&["doctor"]).code, 13, "no service");
+    service(&t, ("inactive", "success"), ("active", "success"), "");
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert!(o.out.contains("asleep: it starts when needed"), "{}", o.out);
+}
+
+#[test]
+fn a_named_runtime_with_an_error() {
+    let error = |code: &str, message: &str| {
+        let body = json!({ "error": { "code": code, "message": message } }).to_string();
+        move |_: &crate::process::Cmd| Output::failed(3, body.clone())
+    };
+    let t = named("nonsense");
+    for sub in ["connect", "doctor"] {
+        t.runner.on_engine(
+            sub,
+            error("invalid_argument", "invalid value 'nonsense' for '--host <HOST>'"),
+        );
+    }
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 14, "{o:?}");
+    assert!(
+        o.out.contains(
+            "'nonsense' (from PROPEL_HOST) isn't the address of a runtime: that is unix:PATH or http://HOST:PORT\n  \
+             Correct it, or unset PROPEL_HOST to use the runtime on this machine\n"
+        ) && o.out.contains("✗  1 check failed"),
+        "{}",
+        o.out
+    );
+    let t = named("http://h:7171");
+    t.runner.on_engine(
+        "connect",
+        error(
+            "daemon_unreachable",
+            "propel daemon unreachable at http://h:7171: no such name",
+        ),
+    );
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert!(
+        o.out.contains(
+            "at http://h:7171: no such name (the address is from PROPEL_HOST)\n  Start the runtime there"
+        ),
+        "{}",
+        o.out
+    );
+    // No update here changes that one.
+    t.runner
+        .on_engine("connect", error("unauthorized", "the token is wrong"));
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert!(
+        o.out
+            .contains("✗  Propel runtime  the token is wrong at http://h:7171 (from PROPEL_HOST)"),
+        "{}",
+        o.out
+    );
+
+    let mut t = TestEnv::new();
+    assert_eq!(t.run(&["doctor"]).code, 0);
+    t.env.set("PROPEL_HOST", "unix:/p.sock");
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert!(
+        o.out
+            .contains("nothing can ask unix:/p.sock (from PROPEL_HOST)\n  propel install"),
+        "{}",
+        o.out
+    );
+}
+
+/// systemd's answers of the service and its socket (`ActiveState`, `Result`), and the service's `log`.
+fn service(
+    t: &TestEnv,
+    service: (&'static str, &'static str),
+    socket: (&'static str, &'static str),
+    log: &'static str,
+) {
+    let unit = t.sysroot().join("etc/systemd/system/propel.service");
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    std::fs::write(unit, "").unwrap();
+    for tool in ["systemctl", "journalctl"] {
+        t.fake_tool(tool);
+    }
+    t.runner.on(
+        |c| c.program.ends_with("systemctl"),
+        move |c| {
+            assert_eq!((&*c.args[0], c.timeout.is_some()), ("show".as_ref(), true));
+            let (state, result) = if c.args[1] == "propel.service" {
+                service
+            } else {
+                socket
+            };
+            Output::ok(format!("ActiveState={state}\nResult={result}\n"))
+        },
+    );
+    t.runner.on(
+        |c| c.program.ends_with("journalctl"),
+        move |c| {
+            assert!(c.args.contains(&"_SYSTEMD_UNIT=propel.service".into()), "{c:?}");
+            Output::ok(log)
+        },
+    );
+}
+
+/// The runtime's own client says of it only that it doesn't run.
+#[test]
+fn a_service_that_does_not_start() {
+    let limit = ("failed", "service-start-limit-hit");
+    let t = healthy();
+    let log = "propel-engine 0.2.0\nerror[env_unsupported]: `propel-engine serve --memory-backing file-4k`: no\n  hint:  x\n";
+    service(&t, ("failed", "exit-code"), limit, log);
+    let says = "The Propel runtime doesn't start: `the Propel runtime`: no\n  'propel runtime logs' has more. \
+                Once it is fixed, run 'sudo systemctl start propel.socket'";
+    let o = t.run(&["doctor"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert!(o.out.contains(says), "{}", o.out);
+    let o = t.run(&["status"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert!(o.err.contains(says), "{}", o.err);
+
+    // The log is not for this user, or has no error in it.
+    service(&t, ("failed", "exit-code"), limit, "");
+    let o = t.run(&["status"]);
+    let says = "The Propel runtime doesn't start: its service propel.service has failed\n  'propel runtime logs' shows why.";
+    assert!(o.err.contains(says), "{}", o.err);
+    service(&t, ("failed", "signal"), limit, "one\nkilled\n\n");
+    assert!(t.run(&["status"]).err.contains("doesn't start: killed\n"));
+
+    // Somebody stopped its socket.
+    service(&t, ("inactive", "success"), ("inactive", "success"), "");
+    let o = t.run(&["status"]);
+    let says = "can't start: its propel.socket isn't active\n  To start it, run 'sudo systemctl start propel.socket'";
+    assert!(o.err.contains(says), "{}", o.err);
+
+    // It failed once, and the next request starts it again.
+    service(&t, ("failed", "timeout"), ("active", "success"), "error: old\n");
+    assert_eq!(t.run(&["doctor"]).code, 0);
+    assert_eq!(t.run(&["status"]).code, 0);
+    // The request of just now got no answer.
+    t.runner.on_engine("connect", |_| {
+        Output::failed(
+            3,
+            r#"{"error":{"code":"daemon_unreachable","message":"Connection reset by peer"}}"#,
+        )
+    });
+    service(
+        &t,
+        ("activating", "exit-code"),
+        ("active", "success"),
+        "error: file-4k\n",
+    );
+    assert!(t.run(&["status"]).err.contains("doesn't start: file-4k\n"));
+    // It isn't the service.
+    service(&t, ("active", "success"), ("active", "success"), "error: old\n");
+    assert!(t.run(&["status"]).err.contains("Connection reset by peer"));
 }

@@ -70,6 +70,7 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
     if g.host.is_none() {
         let named = ctx.env.non_empty("PROPEL_HOST");
         g.host = named.map(|h| h.to_string_lossy().into_owned());
+        g.host_in_env = g.host.is_some();
     }
     let mode = match (g.json, g.quiet) {
         (true, false) => Mode::Json,
@@ -94,7 +95,7 @@ pub fn run(ctx: &Ctx, args: Vec<OsString>, out: &Sink, err: &Sink) -> u8 {
         None if g.json => Err(Error::invalid("'propel' without a command has no JSON output")
             .with_hint("'propel version --json' lists what is installed")),
         None => {
-            cli::overview(&mut r.ui, &ctx.version, state.as_ref().ok());
+            cli::overview(&mut r.ui, ctx, state.as_ref().ok());
             Ok(0)
         }
         // `propel help box start` is `propel box start --help`: a module's help is its own.

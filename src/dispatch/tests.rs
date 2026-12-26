@@ -134,9 +134,14 @@ fn override_variables() {
     assert_eq!(
         module_overrides(&env),
         [
-            ("PROPEL_MODULE_DEV".to_owned(), "/b/dev".to_owned()),
-            ("PROPEL_MODULE_MY_MOD".to_owned(), "/b/m".to_owned()),
+            ("dev", "PROPEL_MODULE_DEV", "/b/dev"),
+            ("my_mod", "PROPEL_MODULE_MY_MOD", "/b/m"),
         ]
+        .map(|(name, var, program)| Override {
+            name: name.into(),
+            var: var.into(),
+            program: program.into(),
+        })
     );
     // Unix names are case-sensitive: resolution never reads this one.
     let lower = crate::ctx::Env::from_pairs([("PROPEL_MODULE_Dev", "/b/dev")]);

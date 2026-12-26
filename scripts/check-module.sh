@@ -215,10 +215,12 @@ run --json
 { [ "$code" = 0 ] && object "$tmp/out" true; } || json_error || wrong
 verdict
 
+failures=1
 statuses='"pass", "warn", "fail", "skip"'
 if [ "$name" = propel ]; then
-  check "doctor --json" "one JSON object on one line of stdout with its checks, exit code 1 if one failed, else 0"
+  check "doctor --json" "one JSON object on one line of stdout with its checks, exit code 1 (or 13 without a runtime) if one failed, else 0"
   statuses="$statuses, \"info\""
+  failures=1,13
   id=true
   run doctor --json
 else
@@ -249,7 +251,7 @@ fi
 object "$tmp/out" ".checks | type == \"array\" and length > 0 and all(.[];
     $id and ([.id, .title, .summary] | all(type == \"string\")) and (.status | IN($statuses))
     and ([.fix, .detail] | all(type == \"string\" or . == null)))
-  and (any(.[]; .status == \"fail\") == ($code == 1)) and $code <= 1" || wrong
+  and (any(.[]; .status == \"fail\") == ($code != 0)) and ($code | IN(0, $failures))" || wrong
 verdict
 
 check "no terminal" "no colours and no moving lines"

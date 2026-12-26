@@ -38,7 +38,7 @@ command's own code, and test tools use the low ones.
 | Exit code | Means | Error codes | Of these `retryable` |
 |---|---|---|---|
 | 0 | It worked. Also the normal end by Ctrl-C of something that runs until Ctrl-C | | |
-| 1 | A bug in Propel, or a failed check of `doctor` | `internal`, and every code that isn't in this table | |
+| 1 | A bug in Propel, or a failed check of `doctor`. If the runtime can't be reached, `propel doctor` ends with that error's code instead | `internal`, and every code that isn't in this table | |
 | 10 | The check failed: `--expect` didn't come, or not in time. Or the time that `--timeout` gives was over | `expect_not_matched`, `timeout` | |
 | 11 | The server didn't get up, crashed or was too busy for it (`server_busy`; that one runs on). Also a failed download | `boot_failed`, `restore_failed`, `guest_crashed`, `step_failed`, `snapshot_stale`, `unsupported_snapshot`, `flush_failed`, `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` | `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` |
 | 12 | The user's plugin didn't build, load or start | `build_failed`, `plugin_failed`, `plugin_load_failed` | |
