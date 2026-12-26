@@ -23,6 +23,7 @@ pub mod paths;
 pub mod process;
 pub mod profiles;
 pub mod servers;
+pub mod sessions;
 pub mod solver;
 pub mod state;
 #[cfg(any(test, feature = "testkit"))]

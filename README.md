@@ -46,8 +46,8 @@ links out again (and the fish `fish_user_paths` entry earlier installers made).
 propel install dev|box    # install a module (and the shared runtime it needs)
 propel dev                # live plugin development loop (see `propel dev --help`)
 propel run …              # short for `propel box run …`: run a disposable server
-propel status             # every server that runs, whoever started it, its memory, and the snapshots on the disk
-propel stop my-server     # stop one of them (`--all`: every one of `propel box` and `propel dev`)
+propel status             # every server that runs, whoever started it, your `propel dev` sessions, and the snapshots on the disk
+propel stop my-server     # stop one of them (`--all`: every one of `propel box`)
 propel prune              # remove snapshots that can't be used any more (`--all`: every one that no server uses)
 propel update [--check]   # update modules, the runtime, and `propel` itself
 propel config             # show Propel's home and runtime (on Windows also: set when an unused Propel sleeps)
@@ -59,7 +59,9 @@ propel uninstall dev      # remove a module and its cache (`--all`: remove Prope
 
 `propel`'s own commands take `--json` (one JSON object on stdout, or an error as JSON on stderr), `-q` (only results, warnings and errors) and `-v`, before or after the command. What you asked for goes to stdout; progress, hints, warnings and errors go to stderr. The exit code says what kind of thing went wrong: see [the table](docs/module-contract.md#exit-codes).
 
-`propel uninstall` leaves the servers that you saved with `propel box snapshot`, and says where they are: in `box-saved` in Propel's home. To remove them, use `propel box prune NAME` before, or delete that folder.
+`propel status` shows each `propel dev` session with its project's folder, what it is at and where to join. `propel dev stop` in that folder saves its world and ends it. `propel stop` never ends a server that a session runs on, as its world would be lost. If `propel` can't tell whether one still runs, for example because its folder was moved, it says so, and which file to delete if none does.
+
+`propel uninstall` ends with an error while a session runs or may still run; `--force` goes on. It leaves the worlds of `propel dev` in your projects. It also leaves the servers that you saved with `propel box snapshot`, and says where they are: in `box-saved` in Propel's home. To remove them, use `propel box prune NAME` before, or delete that folder.
 
 `propel prune` never removes what can't be made again, such as a snapshot that you took of a server you played on. It counts what stays.
 

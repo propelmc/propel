@@ -167,7 +167,7 @@ impl Server {
     }
 
     /// The `propel dev` session whose server this is, by its name.
-    fn session(&self) -> Option<&str> {
+    pub fn session(&self) -> Option<&str> {
         self.name.as_deref().and_then(session)
     }
 
@@ -213,7 +213,7 @@ pub fn loss(v: &[Server]) -> Option<String> {
 
 /// The session in a server's name: `dev-` and 12 hex digits of the project's path, and then maybe the project's
 /// name and `-next`.
-fn session(name: &str) -> Option<&str> {
+pub fn session(name: &str) -> Option<&str> {
     let id = name.strip_prefix("dev-")?.split('-').next()?;
     (id.len() == 12 && is_hex(id)).then_some(id)
 }

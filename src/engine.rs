@@ -70,7 +70,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("propel-engine uninstall", "propel uninstall --all"),
     ("propel-engine doctor", "propel doctor"),
     ("propel-engine version", "propel version"),
-    ("propel-engine kill", "propel stop --all"),
+    ("propel-engine kill", "propel status"),
     ("propel-engine ls", "propel status"),
     ("propel-engine snapshots ls", "propel status"),
     ("propel-engine snapshots prune", "propel prune"),
@@ -408,7 +408,7 @@ mod tests {
             translate(
                 "propel runs 2 instances; let them finish or `propel-engine kill --all`, then this again"
             ),
-            "propel runs 2 instances; let them finish or `propel stop --all`, then this again"
+            "propel runs 2 instances; let them finish or `propel status`, then this again"
         );
         assert_eq!(
             translate("nothing set up (`propel-engine setup` first)"),

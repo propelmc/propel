@@ -11,6 +11,11 @@
 //! If there is none, `--all` removes the directory for it, and what modules noted of their servers
 //! (`Known::notes`), once no runtime is left where servers may still run.
 //!
+//! The worlds of `propel dev` stay too, in the projects: with Propel Dev removed, the output says so, and `kept`.
+//! While a session runs or may (sessions.rs), nothing is asked or removed (`in_use`), as it needs its module and
+//! only it can save its world. Released versions of Propel Dev list no sessions, so for theirs a runtime that is
+//! awake is asked for servers. `--force` goes on, with a warning that says what is lost.
+//!
 //! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
 //! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
 //! from `PROPEL_ENGINE` or `PATH` is someone else's and stays. On Linux, a non-root user's `sudo`
@@ -52,8 +57,14 @@ use crate::manifest;
 use crate::old_vm;
 use crate::paths::is_saved;
 use crate::profiles::{self, Removed};
+use crate::servers::{self, DEV, Server};
+use crate::sessions::{self, Session};
+use crate::state::Installed;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+
+/// What stays of Propel Dev. Nobody knows in which projects, or whether there are any.
+const WORLDS: &str = "The worlds of 'propel dev' stay in your projects, each in its folder '.propel'";
 
 /// Removes the runtime `propel` installed: the engine's own uninstall, the state's `engine`,
 /// then `<root>/engine/` (a failure there goes in `kept`).
@@ -216,6 +227,34 @@ fn remove_propel(r: &mut Run, servers_gone: bool, kept: &mut Vec<String>) -> Rem
     path
 }
 
+/// The names of the servers of `propel dev` that none of `sessions` has. An error if a runtime is there that
+/// doesn't tell.
+fn unlisted(r: &Run, state: &Installed, sessions: &[Session]) -> Result<Vec<String>> {
+    let found = servers::find(r, &Ok(state.clone()));
+    let servers = match found.and_then(|rt| rt.map_or(Ok(Vec::new()), |rt| rt.servers())) {
+        // Its files are missing, or it can't run here.
+        Err(e) if e.code == code::ENV_UNSUPPORTED => Vec::new(),
+        Err(e) => {
+            let m = format!("Can't tell whether a 'propel dev' still runs: {}", e.message);
+            return Err(Error::new(&e.code, m).with_hint("Run this again with --force to remove it anyway"));
+        }
+        Ok(v) => v,
+    };
+    let of_none = |s: &&Server| s.owner() == Some(DEV) && !sessions.iter().any(|x| x.has(s));
+    Ok(servers
+        .iter()
+        .filter(of_none)
+        .map(|s| s.name().to_owned())
+        .collect())
+}
+
+/// What still runs of Propel Dev, without a full stop: `sessions`, and `servers` of none of them.
+fn running(sessions: &[Session], servers: &[String]) -> Option<String> {
+    let on = (!servers.is_empty()).then(|| format!("'propel dev' may still run on {}", servers.join(", ")));
+    let said: Vec<String> = sessions::sentence(sessions).into_iter().chain(on).collect();
+    (!said.is_empty()).then(|| said.join(". "))
+}
+
 pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
     let ctx = r.ctx;
     let mut txn = Txn::begin(ctx)?;
@@ -235,7 +274,48 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         vec![name]
     };
     let last = a.all || targets.len() == txn.state.modules.len();
-    r.ui.header(&ctx.version);
+    let of_dev = targets.iter().any(|t| t == DEV);
+    // The last module's runtime may go too, which a session needs as well.
+    let sessions = if of_dev || last {
+        sessions::find(&ctx.root)
+    } else {
+        Vec::new()
+    };
+    let unlisted = if of_dev {
+        unlisted(r, &txn.state, &sessions)
+    } else {
+        Ok(Vec::new())
+    };
+    let running = running(&sessions, unlisted.as_deref().unwrap_or_default());
+    if !a.force {
+        if let Some(m) = running {
+            let places = sessions.iter().map(Session::place).collect::<Vec<_>>();
+            let left = match unlisted.as_deref() {
+                Ok([_, ..]) => ". If none runs, 'propel stop NAME' ends a server that is left",
+                _ => "",
+            };
+            let files: Vec<_> = (sessions.iter().filter(|s| !s.runs)).map(Session::file).collect();
+            let over = if files.is_empty() {
+                String::new()
+            } else {
+                format!(". Where none runs any more, delete {}", files.join(", "))
+            };
+            return Err(Error::new(code::IN_USE, m)
+                .with_hint(format!(
+                    "End it with 'propel dev stop' there, or Ctrl-C in its terminal{over}{left}. Or run this again \
+                     with --force: what changed in its world may be lost then"
+                ))
+                .with_field("sessions", json!(places))
+                .with_field("servers", json!(unlisted.ok())));
+        }
+        unlisted?;
+        r.ui.header(&ctx.version);
+    } else {
+        r.ui.header(&ctx.version);
+        if let Some(m) = running {
+            r.ui.warning(&format!("{m}. What changed in its world may be lost"));
+        }
+    }
     // Without an answer the runtime stays.
     if last
         && (a.yes || r.can_ask())
@@ -314,6 +394,10 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
             r.ui.status(&format!("{stay}. Delete that folder if you don't need them"));
             kept.push(stay);
         }
+    }
+    if of_dev {
+        r.ui.status(WORLDS);
+        kept.push(WORLDS.to_owned());
     }
     let path = if a.all {
         // Null: its files were missing, so nothing could stop it.

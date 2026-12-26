@@ -42,7 +42,7 @@ fn what_somebody_works_with_ends_after_a_question() {
     assert_eq!(
         t.prompt.asked(),
         [
-            "Stop dev-0123456789ab? A 'propel dev' session runs on it. What changed in its world since the last reload is lost.",
+            "Stop dev-0123456789ab? What changed in its world since the last reload is lost. If a 'propel dev' still runs on it, 'propel dev stop' in its project saves that.",
             "Stop nightly? 'ci' started it.",
         ]
     );
@@ -61,34 +61,45 @@ fn what_somebody_works_with_ends_after_a_question() {
     assert!(ended(&t).is_empty() && t.prompt.asked().is_empty());
 }
 
+/// [`busy`] with another box, and a server of a module that is neither Box nor Dev.
+fn busier() -> TestEnv {
+    let mut t = TestEnv::new();
+    t.interactive = true;
+    let (mut servers, snapshots) = three_servers();
+    let more = [
+        json!({ "id": "ins_4", "name": "arena", "owner": "box", "state": "ready" }),
+        json!({ "id": "ins_5", "name": "web", "owner": "host", "state": "ready" }),
+    ];
+    servers.as_array_mut().unwrap().extend(more);
+    t.awake(servers, snapshots);
+    t
+}
+
 #[test]
 fn all_are_those_of_propels_modules() {
-    let t = busy();
+    let t = busier();
     t.prompt.answer(Some(true));
     let o = t.run(&["stop", "--all"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert_eq!(ended(&t), ["ins_1", "ins_2"]);
-    assert_eq!(
-        t.prompt.asked(),
-        [
-            "Stop 2 servers (lab, dev-0123456789ab)? What changed in the world of dev-0123456789ab since the last reload is lost."
-        ]
-    );
-    assert!(
-        o.err.contains("other programs started them: nightly."),
-        "{}",
-        o.err
-    );
+    assert_eq!(ended(&t), ["ins_1", "ins_4", "ins_5"]);
+    assert_eq!(t.prompt.asked(), ["Stop 3 servers (lab, arena, web)?"]);
+    let left = "as a 'propel dev' may still run on them: dev-0123456789ab. 'propel stop NAME' ends one\n  \
+                Left alone, as other programs started them: nightly.";
+    assert!(o.err.contains(left), "{}", o.err);
     let v = t.run(&["stop", "--all", "-y", "--json"]).json();
     assert_eq!(v["schema"], "propel.stop/v1");
     assert_eq!(
         v["stopped"][1],
-        json!({ "id": "ins_2", "name": "dev-0123456789ab", "owner": "dev" })
+        json!({ "id": "ins_4", "name": "arena", "owner": "box" })
     );
     assert_eq!(
         v["left"],
-        json!([{ "id": "ins_3", "name": "nightly", "owner": "ci" }])
+        json!([
+            { "id": "ins_2", "name": "dev-0123456789ab", "owner": "dev" },
+            { "id": "ins_3", "name": "nightly", "owner": "ci" },
+        ])
     );
+    assert_eq!(v["sessions"], json!([]));
 
     // Only others'.
     let t = TestEnv::new();
@@ -98,12 +109,126 @@ fn all_are_those_of_propels_modules() {
     );
     let o = t.run(&["stop", "--all"]);
     assert_eq!(o.code, 0, "{o:?}");
-    assert!(
-        o.out.contains("No servers of Propel's modules are running"),
-        "{}",
-        o.out
-    );
+    assert!(o.out.contains("Nothing was stopped"), "{}", o.out);
     assert!(ended(&t).is_empty());
+}
+
+/// Only the session can save its world.
+#[test]
+fn no_server_ends_under_a_session() {
+    let t = busy();
+    let (shop, lock) = t.session(
+        "shop",
+        "dev-0123456789ab-shop",
+        json!({ "working": false, "server": "ins_2" }),
+    );
+    let (web, _lock) = t.session("web", "dev-ba9876543210", json!({ "working": true }));
+    let o = t.run(&["stop", "--all", "--yes"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    assert_eq!(ended(&t), ["ins_1"]);
+    let hint = format!(
+        "'propel dev' still runs in {}, {}. 'propel dev stop' there saves its world and ends it\n  Left alone, as other",
+        shop.display(),
+        web.display()
+    );
+    assert!(o.err.contains(&hint), "{}", o.err);
+    let v = t.run(&["stop", "--all", "--json"]).json();
+    assert_eq!(v["sessions"], json!([shop, web]));
+    assert_eq!(v["left"][0]["id"], "ins_2");
+
+    let entry = t.entry("dev-0123456789ab-shop");
+    for name in ["dev-0123456789ab", "ins_2"] {
+        // Nobody is asked about what is refused anyway.
+        assert_eq!(t.run(&["stop", name]).code, 13);
+        assert!(t.prompt.asked().is_empty());
+        let o = t.run(&["stop", name, "--yes"]);
+        assert_eq!(o.code, 13, "{o:?}");
+        let says = format!(
+            "'propel dev' runs on dev-0123456789ab in {}, and only it can save the world\n  Run 'propel dev stop' in that folder",
+            shop.display()
+        );
+        assert!(o.err.contains(&says), "{}", o.err);
+    }
+    let e = t.run(&["stop", "ins_2", "--yes", "--json"]).err_json();
+    assert_eq!(e["error"]["code"], "in_use");
+    assert_eq!(e["error"]["details"], json!({ "project": shop, "entry": entry }));
+    assert_eq!(ended(&t), ["ins_1", "ins_1"]);
+
+    // Killed: its server is still there, and nobody saves its world any more.
+    drop(lock);
+    assert_eq!(t.run(&["stop", "ins_2", "--yes"]).code, 0);
+
+    // Nothing but a session that has no server yet.
+    let t = TestEnv::new();
+    let (web, _lock) = t.session("web", "dev-ba9876543210", json!({ "working": true }));
+    let o = t.run(&["stop", "--all"]);
+    assert!(o.out.contains("Nothing was stopped"), "{}", o.out);
+    assert!(
+        o.err.contains(&format!("still runs in {}.", web.display())),
+        "{}",
+        o.err
+    );
+}
+
+#[test]
+fn no_server_ends_under_a_session_that_may_run() {
+    let t = busy();
+    let shop = t.listed_project("shop", "dev-0123456789ab");
+    let entry = t.entry("dev-0123456789ab");
+    std::fs::remove_dir_all(&shop).unwrap();
+    let says = |place: &std::path::Path| {
+        format!(
+            "'propel dev' may still run on dev-0123456789ab in {}, and only it can save the world\n  If it does, \
+             end it with 'propel dev stop'. If not, delete {} and run this again",
+            place.display(),
+            entry.display()
+        )
+    };
+    for args in [&["stop", "ins_2"][..], &["stop", "ins_2", "--yes"]] {
+        let o = t.run(args);
+        assert_eq!(o.code, 13, "{o:?}");
+        assert!(o.err.contains(&says(&shop)), "{}", o.err);
+    }
+    let v = t.run(&["stop", "--all", "--json"]).json();
+    assert_eq!(
+        (&v["sessions"], &v["left"][0]["id"]),
+        (&json!([]), &json!("ins_2"))
+    );
+    let o = t.run(&["stop", "--all"]);
+    assert!(
+        o.err.contains("may still run on them: dev-0123456789ab."),
+        "{}",
+        o.err
+    );
+    // Where its file doesn't tell the folder either.
+    std::fs::write(&entry, "{").unwrap();
+    let o = t.run(&["stop", "ins_2", "--yes"]);
+    assert!(o.err.contains(&says(&entry)), "{}", o.err);
+    assert!(!ended(&t).contains(&"ins_2".to_owned()) && t.prompt.asked().is_empty());
+    // As it says.
+    std::fs::remove_file(&entry).unwrap();
+    assert_eq!(t.run(&["stop", "ins_2", "--yes"]).code, 0);
+    assert!(ended(&t).contains(&"ins_2".to_owned()));
+}
+
+/// The user agreed to end what a killed session had left.
+#[test]
+fn a_session_that_began_during_the_question_keeps_its_server() {
+    let name = "dev-0123456789ab";
+    let t = replaced_by(json!([{ "id": "ins_9", "name": name, "state": "ready", "created_at": LATER }]));
+    let project = t.listed_project("shop", name);
+    let lock = project.join(".propel/session.lock");
+    let begun = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let begins = begun.clone();
+    t.runner.on_engine("kill", move |c| {
+        assert_eq!(engine_args(c)[1], "ins_2");
+        *begins.lock().unwrap() = Some(crate::testkit::Locked::new(&lock));
+        Output::ok("[]")
+    });
+    let o = t.run(&["stop", name, "--yes"]);
+    assert_eq!(o.code, 13, "{o:?}");
+    assert_eq!(ended(&t), ["ins_2"]);
+    assert!(begun.lock().unwrap().is_some());
 }
 
 #[test]
@@ -144,22 +269,22 @@ fn nothing_to_stop() {
 
 #[test]
 fn one_that_does_not_end_keeps_none_of_the_others() {
-    let t = busy();
+    let t = busier();
     t.runner.on_engine("kill", |c| match engine_args(c)[1].as_str() {
         "ins_1" => Output::failed(
             1,
             r#"{"error":{"code":"flush_failed","message":"ins_1's world could not be saved, so it is still running (`kill --force` stops it with what its volume holds): no space left"}}"#,
         ),
-        _ => Output::ok(r#"[{"id":"ins_2","state":"gone"}]"#),
+        _ => Output::ok(r#"[{"id":"x","state":"gone"}]"#),
     });
     let o = t.run(&["stop", "--all", "--yes"]);
     assert_eq!(o.code, 11, "{o:?}");
     assert!(
-        o.out.contains("Stopped dev-0123456789ab") && !o.out.contains("Stopped lab"),
+        o.out.contains("Stopped arena") && !o.out.contains("Stopped lab"),
         "{}",
         o.out
     );
-    assert_eq!(ended(&t), ["ins_1", "ins_2"]);
+    assert_eq!(ended(&t), ["ins_1", "ins_4", "ins_5"]);
     // Without the option that only the runtime has.
     assert!(
         o.err
@@ -171,7 +296,10 @@ fn one_that_does_not_end_keeps_none_of_the_others() {
     let o = t.run(&["stop", "--all", "--yes", "--json"]);
     assert_eq!((o.code, o.out.as_str()), (11, ""));
     let stopped = &o.err_json()["error"]["details"]["stopped"];
-    assert_eq!((&stopped[0]["id"], &stopped[1]), (&json!("ins_2"), &json!(null)));
+    assert_eq!(
+        (&stopped[0]["id"], &stopped[1]["id"]),
+        (&json!("ins_4"), &json!("ins_5"))
+    );
 }
 
 /// After the servers of [`three_servers`].
@@ -249,16 +377,16 @@ fn a_sessions_older_server_stays() {
 /// With `--all` the one that took over is on the list itself.
 #[test]
 fn what_ended_in_anothers_place_is_told_once() {
-    let next = json!({ "id": "ins_9", "name": "dev-0123456789ab-next", "state": "ready",
+    let next = json!({ "id": "ins_9", "name": "lab", "owner": "box", "state": "ready",
         "created_at": "2026-12-17T15:00:20Z" });
-    let old = json!({ "id": "ins_2", "name": "dev-0123456789ab", "state": "ready",
+    let old = json!({ "id": "ins_2", "name": "lab", "owner": "box", "state": "ready",
         "created_at": "2026-12-17T15:00:10Z" });
     let t = replaced(json!([old, next]), json!([next]));
     let o = t.run(&["stop", "--all", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
     assert_eq!(ended(&t), ["ins_2", "ins_9"]);
     assert!(
-        o.out.contains("Stopped dev-0123456789ab-next") && !o.out.contains("already ended"),
+        o.out.contains("Stopped lab") && !o.out.contains("already ended"),
         "{}",
         o.out
     );

@@ -1,5 +1,6 @@
 use super::*;
 use crate::testkit::{TestEnv, engine_args, is_sudo, three_servers};
+use serde_json::json;
 
 /// Linux with the service set up, and the tools the commands use there.
 fn with_service() -> TestEnv {
@@ -181,6 +182,38 @@ fn stop_names_what_ends_with_it_and_asks() {
     assert_eq!(o.code, 14);
     assert!(o.err.contains("Run it again with --force"), "{}", o.err);
     assert!(ran(&t).is_empty());
+}
+
+#[test]
+fn stop_names_the_sessions_that_lose_their_server() {
+    let working = || json!({ "working": true });
+    let t = with_service();
+    let (shop, _a) = t.session("shop", "dev-0123456789ab-shop", working());
+    // This one has no server here, and loses none.
+    let (web, _b) = t.session("web", "dev-ba9876543210-web", working());
+    let runs = format!("'propel dev' still runs in {}", shop.display());
+    t.prompt.answer(Some(false));
+    assert_eq!(t.run(&["runtime", "stop"]).code, 130);
+    let asked = format!("is lost. {runs}: 'propel dev stop' there saves its world first.");
+    assert!(t.prompt.asked()[0].ends_with(&asked), "{:?}", t.prompt.asked());
+    let o = t.run(&["runtime", "stop", "--force"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let warning = format!("⚠  {runs}. What changed in its world since the last reload is lost\n");
+    assert!(o.err.contains(&warning), "{}", o.err);
+
+    // With what isn't known: all.
+    t.hanging();
+    t.prompt.answer(Some(false));
+    t.run(&["runtime", "stop"]);
+    let asked = t.prompt.asked().pop().unwrap();
+    assert!(
+        asked.contains("It doesn't answer. 'propel dev' still runs in "),
+        "{asked}"
+    );
+    assert!(
+        asked.contains(&format!("{}: 'propel dev stop'", web.display())),
+        "{asked}"
+    );
 }
 
 #[test]

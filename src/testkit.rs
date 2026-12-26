@@ -952,6 +952,110 @@ impl TestEnv {
     }
 }
 
+/// Holds a session's lock, as `propel dev` does, until it is dropped.
+pub struct Locked {
+    /// Another process: who holds a lock isn't told of one's own.
+    #[cfg(unix)]
+    pub pid: libc::pid_t,
+    #[cfg(not(unix))]
+    pub pid: u32,
+    #[cfg(not(unix))]
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl Locked {
+    pub fn new(file: &Path) -> Locked {
+        use std::os::unix::ffi::OsStrExt;
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        let mut ready = [0; 2];
+        // SAFETY: after `fork` the child only calls what a signal handler may, and never returns. It keeps no
+        // file that another test has open, and ends by itself if nobody ends it.
+        unsafe {
+            let mut l: libc::flock = std::mem::zeroed();
+            l.l_type = libc::F_WRLCK as _;
+            l.l_whence = libc::SEEK_SET as _;
+            assert_eq!(libc::pipe(ready.as_mut_ptr()), 0);
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork");
+            if pid == 0 {
+                for fd in (0..1024).filter(|fd| *fd != ready[1]) {
+                    libc::close(fd);
+                }
+                libc::alarm(120);
+                let f = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600);
+                if libc::fcntl(f, libc::F_SETLK, &raw mut l) == 0 {
+                    libc::write(ready[1], c"x".as_ptr().cast(), 1);
+                }
+                libc::close(ready[1]);
+                loop {
+                    libc::pause();
+                }
+            }
+            libc::close(ready[1]);
+            let mut byte = 0_u8;
+            let got = libc::read(ready[0], (&raw mut byte).cast(), 1);
+            libc::close(ready[0]);
+            let held = Locked { pid };
+            assert_eq!(got, 1, "{} is locked by somebody else", file.display());
+            held
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // SAFETY: a child of this process that nobody else waits for.
+        unsafe {
+            libc::kill(self.pid, libc::SIGKILL);
+            libc::waitpid(self.pid, std::ptr::null_mut(), 0);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl Locked {
+    pub fn new(path: &Path) -> Locked {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(path).unwrap();
+        file.try_lock().unwrap();
+        Locked {
+            pid: std::process::id(),
+            _file: file,
+        }
+    }
+}
+
+impl TestEnv {
+    /// The folder of project `name`, listed as one with a session whose server is called `server`. It was killed.
+    pub fn listed_project(&self, name: &str, server: &str) -> PathBuf {
+        let project = self.dir.path().join("projects").join(name);
+        std::fs::create_dir_all(project.join(".propel")).unwrap();
+        std::fs::write(project.join(".propel/session.lock"), "").unwrap();
+        let entry = self.entry(server);
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(entry, serde_json::json!({ "project": project }).to_string()).unwrap();
+        project
+    }
+
+    /// The file that lists the session whose server is called `server`, as this platform writes it.
+    pub fn entry(&self, server: &str) -> PathBuf {
+        let list = self.root().path().join("dev-cache").join("sessions");
+        list.join(format!("{server}.json"))
+    }
+
+    /// The same with a session that runs until the result is dropped, and says `record` of itself.
+    pub fn session(&self, name: &str, server: &str, mut record: serde_json::Value) -> (PathBuf, Locked) {
+        let project = self.listed_project(name, server);
+        let lock = Locked::new(&project.join(".propel/session.lock"));
+        record["pid"] = lock.pid.into();
+        std::fs::write(project.join(".propel/session.json"), record.to_string()).unwrap();
+        (project, lock)
+    }
+}
+
 /// A server of each kind, and the snapshots they run from: a box `lab`, a `propel dev` session, and `nightly`
 /// of another program, `ci`.
 pub fn three_servers() -> (serde_json::Value, serde_json::Value) {
