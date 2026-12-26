@@ -110,7 +110,7 @@ pub struct StopArgs {
     /// The server to stop, as 'propel status' names it
     #[arg(value_name = "NAME", required_unless_present = "all", conflicts_with = "all")]
     pub name: Option<String>,
-    /// Stop every server of Propel's modules; those of other programs stay
+    /// Stop every box; sessions of 'propel dev' and servers of other programs stay, and are named
     #[arg(long)]
     pub all: bool,
     /// Don't ask
@@ -176,7 +176,7 @@ pub struct UninstallArgs {
     /// Remove every module, the runtime with its snapshots and the worlds in its volumes, and propel itself. Servers saved with 'propel box snapshot' stay
     #[arg(long)]
     pub all: bool,
-    /// Remove the runtime even while Propel servers are running (they are stopped)
+    /// Go on also while Propel servers (they are stopped) or a 'propel dev' are running
     #[arg(long)]
     pub force: bool,
     /// Answer yes to every question

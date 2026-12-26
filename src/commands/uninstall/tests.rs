@@ -2,6 +2,13 @@ use crate::ctx::Os;
 use crate::process::Output;
 use crate::testkit::{TestEnv, engine_path, installed, is_sudo, write_exe};
 
+/// What stays, except the worlds of `propel dev`.
+fn kept(o: &crate::testkit::Outcome) -> Vec<String> {
+    let mut kept: Vec<String> = serde_json::from_value(o.json()["kept"].clone()).unwrap();
+    kept.retain(|k| k != super::WORLDS);
+    kept
+}
+
 /// dev and host on engine 0.2.0, with the Linux system copy.
 fn two_modules() -> TestEnv {
     let t = TestEnv::new();
@@ -241,14 +248,11 @@ fn saved_servers_stay_and_are_named() {
             let dir = t.root().path().join("box-saved");
             let o = t.run(&[args, &["--json"]].concat());
             assert_eq!(o.code, 0, "{o:?}");
-            let kept = &o.json()["kept"];
-            assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+            let kept = kept(&o);
+            assert_eq!(kept.len(), 1, "{kept:?}");
             assert!(
-                kept[0]
-                    .as_str()
-                    .unwrap()
-                    .ends_with(&format!("stay in {}", dir.display())),
-                "{kept}"
+                kept[0].ends_with(&format!("stay in {}", dir.display())),
+                "{kept:?}"
             );
         }
     }
@@ -268,7 +272,7 @@ fn without_saved_servers_none_are_named() {
         for args in [&["uninstall", "box"][..], &["uninstall", "--all", "--yes"]] {
             let t = with_box(saved);
             let o = t.run(&[args, &["--json"]].concat());
-            assert_eq!(o.json()["kept"], serde_json::json!([]), "{o:?}");
+            assert!(kept(&o).is_empty(), "{o:?}");
         }
     }
     // What can't be read may be some.
@@ -294,7 +298,7 @@ fn all_leaves_nothing_of_box() {
         let t = with_box(own);
         noted(&t);
         let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
-        assert_eq!(o.json()["kept"], serde_json::json!([]), "{o:?}");
+        assert!(kept(&o).is_empty(), "{o:?}");
         let mut left = std::fs::read_dir(t.root().path()).into_iter().flatten();
         assert!(left.next().is_none(), "{own:?}");
     }
@@ -359,6 +363,8 @@ fn all_leaves_no_cache_and_no_lock() {
     };
     // A module removed alone takes its cache along.
     write("dev-cache/blobs/ab");
+    // A killed session left this.
+    t.listed_project("shop", "dev-0123456789ab");
     assert_eq!(t.run(&["uninstall", "dev"]).code, 0);
     assert!(!root.join("dev-cache").exists());
 
@@ -452,7 +458,7 @@ fn path_entries_that_cant_be_removed_are_said_and_kept() {
     let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
     std::fs::set_permissions(&lb, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(o.code, 0, "{o:?}");
-    assert_eq!(o.json()["kept"].as_array().unwrap().len(), 1, "{}", o.out);
+    assert_eq!(kept(&o).len(), 1, "{}", o.out);
     let o = t.run(&["uninstall", "--all", "--yes"]);
     assert_eq!(o.code, 0, "{o:?}");
 }
@@ -724,8 +730,7 @@ fn what_cant_be_removed_is_said_and_kept() {
     mode(&bin, 0o755);
     mode(&t.root().engines(), 0o755);
     assert_eq!(o.code, 0, "{o:?}");
-    let kept = o.json()["kept"].as_array().unwrap().clone();
-    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept(&o).len(), 2, "{o:?}");
     assert!(bin.join("propel").exists());
     // The runtime is forgotten anyway: the engine's uninstall ran.
     assert!(!t.root().installed_json().exists());
@@ -737,7 +742,7 @@ fn what_cant_be_removed_is_said_and_kept() {
     let o = t.run(&["uninstall", "--all", "--yes", "--json"]);
     dirs.iter().for_each(|d| mode(d, 0o755));
     assert_eq!(o.code, 0, "{o:?}");
-    assert_eq!(o.json()["kept"].as_array().unwrap().len(), 2, "{o:?}");
+    assert_eq!(kept(&o).len(), 2, "{o:?}");
 
     let t = two_modules();
     write_exe(&t.root().bin().join("propel"), "");
@@ -760,4 +765,64 @@ fn what_cant_be_removed_is_said_and_kept() {
     assert_eq!(o.code, 0, "{o:?}");
     assert!(o.err.contains("Couldn't remove the runtime's files"), "{}", o.err);
     assert!(t.state().engine.is_none(), "the state forgets the runtime first");
+}
+
+#[test]
+fn the_worlds_of_dev_stay_and_are_named() {
+    for args in [&["uninstall", "dev"][..], &["uninstall", "--all", "--yes"]] {
+        let t = two_modules();
+        let world = t
+            .listed_project("shop", "dev-0123456789ab")
+            .join(".propel/dev-world/world");
+        std::fs::create_dir_all(&world).unwrap();
+        let o = t.run(args);
+        assert_eq!(o.code, 0, "{o:?}");
+        assert!(o.out.contains(super::WORLDS), "{}", o.out);
+        assert!(world.exists() && !t.root().path().join("dev-cache").exists());
+        let kept = two_modules().run(&[args, &["--json"]].concat()).json()["kept"].clone();
+        assert_eq!(kept, serde_json::json!([super::WORLDS]));
+    }
+    let o = with_box(&[]).run(&["uninstall", "box"]);
+    assert!(!o.out.contains(super::WORLDS), "{}", o.out);
+}
+
+/// Before any question, and before anything goes.
+#[test]
+fn a_running_session_blocks_removal() {
+    let record = serde_json::json!({ "working": true });
+    let with_session = || {
+        let mut t = two_modules();
+        t.interactive = true;
+        let held = t.session("shop", "dev-0123456789ab", record.clone());
+        (t, held)
+    };
+    for args in [&["uninstall", "dev"][..], &["uninstall", "--all"]] {
+        let (t, (shop, _lock)) = with_session();
+        let o = t.run(args);
+        assert_eq!(o.code, 13, "{o:?}");
+        let says = format!(
+            "'propel dev' still runs in {}\n  Run 'propel dev stop' there",
+            shop.display()
+        );
+        assert!(o.err.contains(&says), "{}", o.err);
+        assert!(t.prompt.asked().is_empty() && t.runner.calls().is_empty());
+        assert!(t.root().module_dir("dev").exists());
+        assert!(t.root().path().join("dev-cache/sessions").exists());
+        let e = t.run(&[args, &["--yes", "--json"]].concat()).err_json();
+        assert_eq!(e["error"]["code"], "in_use");
+        assert_eq!(e["error"]["details"]["sessions"], serde_json::json!([shop]));
+
+        let o = t.run(&[args, &["--yes", "--force"]].concat());
+        assert_eq!(o.code, 0, "{o:?}");
+        assert!(o.err.contains("⚠  'propel dev' still runs in"), "{}", o.err);
+        assert!(!t.root().module_dir("dev").exists());
+    }
+    // Another module goes: not the last one, and then the last one with the runtime.
+    let (t, _held) = with_session();
+    assert_eq!(t.run(&["uninstall", "host"]).code, 0);
+    let mut s = t.state();
+    s.modules.clear();
+    t.installed_module(&mut s, "host", "0.1.0", "0.2.0");
+    t.save_state(&s);
+    assert_eq!(t.run(&["uninstall", "host", "--yes"]).code, 13);
 }

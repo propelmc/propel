@@ -7,28 +7,36 @@
 //! A snapshot's owner is the module that can make it again; `runtime` is that of the runtime's own, `null` that
 //! of any other.
 //!
+//! A session of `propel dev` has a line of its own, by its project's folder (sessions.rs), also while it has no
+//! server. Its servers are in that line and not among the others.
+//!
 //! `--json` prints `{"schema": "propel.status/v1", "runtime": {"version", "running"} | null, "memory_mib",
-//! "servers": [{"id", "name", "owner", "state", "memory_mib", "address", "created_at"}], "snapshots":
-//! [{"owner", "count", "bytes"}]}`; what isn't known is `null`.
+//! "servers": [{"id", "name", "owner", "project", "state", "memory_mib", "address", "created_at"}],
+//! "sessions": [{"project", "state", "doing", "problem": {"code", "message"} | null, "server", "address"}],
+//! "snapshots": [{"owner", "count", "bytes"}]}`; what isn't known is `null`. A session's `state` is `ready`,
+//! `working` or `failed`, and its `server` one of `servers`, which has the session's `project`.
 
 use super::Run;
 use crate::error::Result;
-use crate::servers::{self, BOX, DEV, RUNTIME, Server, Snapshot};
+use crate::servers::{self, BOX, RUNTIME, Server, Snapshot};
+use crate::sessions::{self, Session, State, printable};
 use crate::state::{self, Installed};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// What a server's row says, besides its name.
 struct Row<'a> {
     server: &'a Server,
     memory_mib: Option<u64>,
+    /// Whose server it is.
+    session: Option<&'a Session>,
 }
 
 pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
     let rt = servers::find(r, state)?;
-    let (servers, snapshots) = match &rt {
-        Some(rt) => (rt.servers()?, rt.snapshots()?),
-        None => (Vec::new(), Vec::new()),
-    };
+    let servers = rt.as_ref().map_or_else(|| Ok(Vec::new()), |rt| rt.servers())?;
+    // Right after them: a session's server comes and goes with each reload.
+    let sessions = sessions::find(&r.ctx.root);
+    let snapshots = rt.as_ref().map_or_else(|| Ok(Vec::new()), |rt| rt.snapshots())?;
     let memory = |s: &Server| {
         let of = snapshots.iter().find(|x| x.id == s.snapshot);
         of.map(Snapshot::memory_mib)
@@ -37,12 +45,10 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
         .map(|server| Row {
             server,
             memory_mib: memory(server),
+            session: sessions.iter().find(|x| x.has(server)),
         })
         .collect();
-    let promised: u64 = (rows.iter())
-        .filter(|x| x.server.is_up())
-        .filter_map(|x| x.memory_mib)
-        .sum();
+    let promised = promised(rows.iter());
     let kept = servers::by_owner(&snapshots);
     if r.global.json {
         r.json(&json!({
@@ -53,11 +59,13 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
                 "id": x.server.id,
                 "name": x.server.name(),
                 "owner": x.server.owner(),
+                "project": x.session.map(|s| &s.project),
                 "state": x.server.state,
                 "memory_mib": x.memory_mib,
                 "address": x.server.address(),
                 "created_at": x.server.created_at,
             })).collect::<Vec<_>>(),
+            "sessions": sessions.iter().map(|s| session_json(s, &servers)).collect::<Vec<_>>(),
             "snapshots": kept.iter().map(|(owner, (count, bytes))| {
                 json!({ "owner": owner, "count": count, "bytes": bytes })
             }).collect::<Vec<_>>(),
@@ -68,6 +76,7 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
     let Some(rt) = rt else {
         r.ui.info("Runtime", "not installed");
         r.ui.hint("It comes with the first module: 'propel install dev' or 'propel install box'");
+        show_sessions(r, &sessions, &servers, &rows);
         r.ui.end_view();
         return Ok(0);
     };
@@ -92,44 +101,118 @@ pub fn run(r: &mut Run, state: &Result<Installed>) -> Result<u8> {
         r.ui.info("Snapshots", &line.join(", "));
     }
     r.ui.end_block();
-    if rows.is_empty() {
-        if rt.awake {
-            r.ui.status("No servers are running");
-        }
-    } else {
-        table(r, &rows);
+    let others: Vec<&Row> = rows.iter().filter(|x| x.session.is_none()).collect();
+    if !others.is_empty() {
+        table(r, others.iter().map(|x| line(x)), SERVERS);
         r.ui.end_block();
         r.ui.hint("'propel stop NAME' ends any of them");
+    } else if rt.awake && sessions.is_empty() {
+        r.ui.status("No servers are running");
     }
+    show_sessions(r, &sessions, &servers, &rows);
     r.ui.end_view();
     Ok(0)
 }
 
-fn table(r: &mut Run, rows: &[Row]) {
-    let now = state::now();
-    let mut lines = vec![["NAME", "FROM", "MEMORY", "ADDRESS", "UP", "STOP IT WITH"].map(str::to_owned)];
-    lines.extend(rows.iter().map(|x| {
-        let s = x.server;
-        let up = state::parse_rfc3339(&s.created_at).map(|t| age(now.saturating_sub(t)));
-        let stop = match s.owner() {
-            Some(DEV) => "Ctrl-C in its terminal".to_owned(),
-            Some(BOX) => format!("propel box stop {}", s.name()),
-            _ => format!("propel stop {}", s.name()),
+/// The memory promised to the servers of `rows`, in MiB.
+fn promised<'a>(rows: impl Iterator<Item = &'a Row<'a>>) -> u64 {
+    rows.filter(|x| x.server.is_up())
+        .filter_map(|x| x.memory_mib)
+        .sum()
+}
+
+const SERVERS: [&str; 6] = ["NAME", "FROM", "MEMORY", "ADDRESS", "UP", "STOP IT WITH"];
+
+fn line(x: &Row) -> [String; 6] {
+    let s = x.server;
+    let up = state::parse_rfc3339(&s.created_at).map(|t| age(state::now().saturating_sub(t)));
+    let stop = match s.owner() {
+        Some(BOX) => format!("propel box stop {}", s.name()),
+        _ => format!("propel stop {}", s.name()),
+    };
+    [
+        s.name().to_owned(),
+        s.owner().unwrap_or("-").to_owned(),
+        x.memory_mib.map_or_else(none, mib),
+        // One that isn't ready has no use for its address yet.
+        match s.address().filter(|_| s.state == "ready") {
+            Some(a) => a.to_owned(),
+            None => s.state.clone(),
+        },
+        up.unwrap_or_else(none),
+        stop,
+    ]
+}
+
+/// The last one is long at times.
+const SESSIONS: [&str; 4] = ["DEV SESSION IN", "ADDRESS", "MEMORY", "STATE"];
+
+fn show_sessions(r: &mut Run, sessions: &[Session], servers: &[Server], rows: &[Row]) {
+    if sessions.is_empty() {
+        return;
+    }
+    r.ui.end_block();
+    let line = |s: &Session| {
+        // Also the server that is to be the next one.
+        let own = rows
+            .iter()
+            .filter(|x| x.session.is_some_and(|o| o.project == s.project));
+        let state = match s.state(servers) {
+            State::Ready => "ready".to_owned(),
+            State::Working(None) => "working".to_owned(),
+            State::Working(Some(doing)) => format!("working: {}", printable(doing)),
+            State::Failed(p) => format!("failed: {}", printable(&p.message)),
+            State::Unknown => "not known".to_owned(),
         };
         [
-            s.name().to_owned(),
-            s.owner().unwrap_or("-").to_owned(),
-            x.memory_mib.map_or_else(|| "-".to_owned(), mib),
-            // One that isn't ready has no use for its address yet.
-            match s.address().filter(|_| s.state == "ready") {
-                Some(a) => a.to_owned(),
-                None => s.state.clone(),
-            },
-            up.unwrap_or_else(|| "-".to_owned()),
-            stop,
+            s.folder(),
+            s.address(servers).map_or_else(none, printable),
+            Some(promised(own)).filter(|m| *m > 0).map_or_else(none, mib),
+            state,
         ]
-    }));
-    let mut width = [0; 6];
+    };
+    table(r, sessions.iter().map(line), SESSIONS);
+    r.ui.end_block();
+    if sessions.iter().any(|s| s.state(servers) == State::Unknown) {
+        r.ui.hint(
+            "Not known: it has only just begun, is of another version, or runs in a container, on another \
+             machine or with another runtime",
+        );
+    }
+    r.ui.hint("'propel dev stop' in a session's folder saves its world and ends it");
+}
+
+fn session_json(s: &Session, servers: &[Server]) -> Value {
+    let (mut doing, mut problem) = (None, None);
+    let state = match s.state(servers) {
+        State::Ready => Some("ready"),
+        State::Working(d) => {
+            doing = d;
+            Some("working")
+        }
+        State::Failed(p) => {
+            problem = Some(json!({ "code": p.code, "message": p.message }));
+            Some("failed")
+        }
+        State::Unknown => None,
+    };
+    json!({
+        "project": s.project,
+        "state": state,
+        "doing": doing,
+        "problem": problem,
+        "server": s.server(servers).map(|x| &x.id),
+        "address": s.address(servers),
+    })
+}
+
+fn none() -> String {
+    "-".to_owned()
+}
+
+fn table<const N: usize>(r: &mut Run, rows: impl Iterator<Item = [String; N]>, head: [&str; N]) {
+    let lines: Vec<[String; N]> = std::iter::once(head.map(str::to_owned)).chain(rows).collect();
+    let mut width = [0; N];
     for l in &lines {
         for (w, c) in width.iter_mut().zip(l) {
             *w = c.chars().count().max(*w);

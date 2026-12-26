@@ -147,7 +147,8 @@ sees.
 ## Borders
 
 1. A module changes only its own servers and snapshots. It gives its name to the runtime as their `owner`.
-   Only `propel` itself may end any of them, when the user asks for it.
+   Only `propel` itself may end any of them, when the user asks for it. It ends no server that a session of
+   `propel dev` runs on, as only the session can save its world: `propel dev stop` does.
 2. Everybody may show everything, with its owner and how to stop it.
 3. Propel's own files are in its home, a project's are in `.propel/`, which is never committed, and what is to
    be committed is beside `propel.toml`. Each file has one writer. Others may read these:

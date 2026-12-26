@@ -61,20 +61,27 @@ it through its machine CLI (`connect --no-start`, `ls`, `kill`, `snapshots`; ser
 HTTP client. Looking and stopping never wake a runtime, and one that doesn't answer is an error after ten
 seconds; `prune` does wake it. Whose a server is it says itself (`owner`), else its name or its snapshot's
 does. `propel` ends only what belongs to its modules; another program's server ends only by its name and after a
-question. It removes only snapshots that a module can make again (`Snapshot::owner`): of one that was taken of a
-running server, holds a volume's memory or is of a kind it doesn't know, it says that it stays. `runtime logs` and `runtime stop` go by where the runtime runs (systemd, WSL, a
-socket) and work when it hangs.
+question.
+
+The sessions of `propel dev` are found by the files that they leave in `<root>/dev-cache/sessions`, and only read:
+the project's `.propel/session.lock` says whether one runs, `.propel/session.json` what it is at (sessions.rs).
+`stop` never ends a server under one, as only the session can save its world: it names the folder for
+`propel dev stop`.
+
+`prune` removes only snapshots that a module can make again (`Snapshot::owner`): of one that was taken of a
+running server, holds a volume's memory or is of a kind it doesn't know, it says that it stays. `runtime
+logs` and `runtime stop` go by where the runtime runs (systemd, WSL, a socket) and work when it hangs.
 
 ## Removal
 
-`uninstall` removes the runtime before the modules (a refusal over running servers keeps
-everything) and only the runtime `propel` installed. A module's cache goes with it; what it keeps
-for the user that can't be made again (`box-saved/`) stays, and the output says so. `--all`
-removes what `propel` put in `<root>` (`installed.json`, `staging/`, the modules' caches,
-`bin/propel`, `bin/ppl`, `.lock` and, with no runtime left, the runtime's lock, `box-recipes/`
-and a `box-saved/` with nothing saved in it), and its directories only when that leaves them
-empty, so a shared `PROPEL_HOME` keeps other files (commands/uninstall.rs), and on Unix the PATH
-entries `install.sh` made (profiles.rs).
+`uninstall` refuses while a `propel dev` session runs (`--force` goes on). It removes the runtime before the
+modules (a refusal over running servers keeps everything) and only the runtime `propel` installed. A
+module's cache goes with it; what it keeps for the user that can't be made again (`box-saved/`) stays, as do
+the dev worlds in the projects, and the output says so. `--all` removes what `propel` put in `<root>`
+(`installed.json`, `staging/`, the modules' caches, `bin/propel`, `bin/ppl`, `.lock` and, with no runtime
+left, the runtime's lock, `box-recipes/` and a `box-saved/` with nothing saved in it), and its directories
+only when that leaves them empty, so a shared `PROPEL_HOME` keeps other files (commands/uninstall.rs), and
+on Unix the PATH entries `install.sh` made (profiles.rs).
 
 ## PATH
 

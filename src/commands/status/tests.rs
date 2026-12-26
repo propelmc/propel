@@ -37,7 +37,7 @@ fn every_server_is_shown_with_whose_it_is() {
             "1.5 GiB",
             "127.0.0.1:25610",
             days,
-            "Ctrl-C in its terminal",
+            "propel stop dev-0123456789ab",
         ],
         [
             "nightly",
@@ -68,7 +68,7 @@ fn json() {
     assert_eq!(
         v["servers"][2],
         serde_json::json!({
-            "id": "ins_3", "name": "nightly", "owner": "ci", "state": "ready", "memory_mib": 1024,
+            "id": "ins_3", "name": "nightly", "owner": "ci", "project": null, "state": "ready", "memory_mib": 1024,
             "address": "127.0.0.1:25620", "created_at": "2026-12-17T15:00:00.123Z",
         })
     );
@@ -258,4 +258,98 @@ fn the_runtimes_own_snapshots_count_too() {
         "{}",
         o.out
     );
+}
+
+/// Their servers are in their lines, and nowhere else.
+#[test]
+fn sessions_have_lines_of_their_own() {
+    let t = busy();
+    let address = "127.0.0.1:25580";
+    let (shop, _a) = t.session(
+        "shop",
+        "dev-0123456789ab-shop",
+        json!({ "working": false, "server": "ins_2", "address": address }),
+    );
+    let (lobby, _b) = t.session(
+        "lobby",
+        "dev-ba9876543210-lobby",
+        json!({ "working": false, "problem": { "code": "build_failed", "message": "The build failed\n…" } }),
+    );
+    let (web, _c) = t.session(
+        "web",
+        "dev-aaaaaaaaaaaa-web",
+        json!({ "working": true, "doing": "Building the snapshot" }),
+    );
+    let o = t.run(&["status"]);
+    assert_eq!(o.code, 0, "{o:?}");
+    let lines: Vec<Vec<&str>> = (o.out.lines().skip(6))
+        .map(|l| l.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect())
+        .collect();
+    let [shop, lobby, web] = [&shop, &lobby, &web].map(|p| p.to_str().unwrap());
+    assert_eq!(lines[1][0], "lab");
+    assert_eq!(lines[2][0], "nightly");
+    assert_eq!(lines[3], [""; 0]);
+    assert_eq!(
+        lines[4..8],
+        [
+            vec!["DEV SESSION IN", "ADDRESS", "MEMORY", "STATE"],
+            vec![lobby, "-", "-", "failed: The build failed"],
+            vec![shop, address, "1.5 GiB", "ready"],
+            vec![web, "-", "-", "working: Building the snapshot"],
+        ]
+    );
+    assert!(o.out.contains("4.5 GiB promised"), "{}", o.out);
+    assert_eq!(
+        o.err,
+        "\n  'propel stop NAME' ends any of them\n\n  \
+         'propel dev stop' in a session's folder saves its world and ends it\n"
+    );
+
+    let v = t.run(&["status", "--json"]).json();
+    let projects: Vec<_> = (0..3).map(|i| v["servers"][i]["project"].clone()).collect();
+    assert_eq!(json!(projects), json!([null, shop, null]));
+    assert_eq!(
+        v["sessions"],
+        json!([
+            { "project": lobby, "state": "failed", "doing": null, "server": null, "address": null,
+              "problem": { "code": "build_failed", "message": "The build failed\n…" } },
+            { "project": shop, "state": "ready", "doing": null, "server": "ins_2", "address": address,
+              "problem": null },
+            { "project": web, "state": "working", "doing": "Building the snapshot", "server": null,
+              "address": null, "problem": null },
+        ])
+    );
+}
+
+/// They run also where nothing else does.
+#[test]
+fn sessions_without_a_runtime_that_is_awake() {
+    let sleeps = TestEnv::new();
+    sleeps.asleep();
+    for (t, runtime) in [(sleeps, "0.4.0, asleep"), (TestEnv::new(), "not installed")] {
+        let (_, _a) = t.session("shop", "dev-0123456789ab", json!({ "working": true }));
+        let (_, _b) = t.session(
+            "web",
+            "dev-ba9876543210",
+            json!({ "working": false, "server": "ins_2", "address": "127.0.0.1:1" }),
+        );
+        let o = t.run(&["status"]);
+        assert_eq!(o.code, 0, "{o:?}");
+        assert!(o.out.contains(runtime), "{}", o.out);
+        assert!(o.out.contains("shop  -        -       working\n"), "{}", o.out);
+        // Its server isn't here.
+        assert!(o.out.contains("web   -        -       not known\n"), "{}", o.out);
+        assert!(o.err.contains("Not known: it has only just begun"), "{}", o.err);
+        let v = t.run(&["status", "--json"]).json();
+        assert_eq!(
+            (&v["sessions"][1]["state"], &v["sessions"][1]["address"]),
+            (&json!(null), &json!(null))
+        );
+    }
+    let t = TestEnv::new();
+    t.awake(json!([]), json!([]));
+    let (_, _lock) = t.session("shop", "dev-0123456789ab", json!({ "working": true }));
+    let o = t.run(&["status"]);
+    assert!(!o.out.contains("No servers are running"), "{}", o.out);
+    assert_eq!(t.run(&["status", "--json"]).json()["memory_mib"], 0);
 }

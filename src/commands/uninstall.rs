@@ -11,6 +11,10 @@
 //! If there is none, `--all` removes the directory for it, and what modules noted of their servers
 //! (`Known::notes`), once no runtime is left where servers may still run.
 //!
+//! The worlds of `propel dev` stay too, in the projects: with Propel Dev removed, the output says so, and `kept`.
+//! While a session runs (sessions.rs), nothing is asked or removed (`in_use`), as it needs its module and only
+//! it can save its world. `--force` goes on, with a warning.
+//!
 //! The runtime goes first, so a refusal (servers running, without `--force`) leaves every module
 //! in place. Only the runtime `propel` installed (`installed.json`'s `engine`) is removed: one
 //! from `PROPEL_ENGINE` or `PATH` is someone else's and stays. On Linux, a non-root user's `sudo`
@@ -52,8 +56,13 @@ use crate::manifest;
 use crate::old_vm;
 use crate::paths::is_saved;
 use crate::profiles::{self, Removed};
+use crate::servers::DEV;
+use crate::sessions;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+
+/// What stays of Propel Dev. Nobody knows in which projects, or whether there are any.
+const WORLDS: &str = "The worlds of 'propel dev' stay in your projects, each in its folder '.propel'";
 
 /// Removes the runtime `propel` installed: the engine's own uninstall, the state's `engine`,
 /// then `<root>/engine/` (a failure there goes in `kept`).
@@ -235,7 +244,24 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
         vec![name]
     };
     let last = a.all || targets.len() == txn.state.modules.len();
+    let of_dev = targets.iter().any(|t| t == DEV);
+    // The last module's runtime may go too, which a session needs as well.
+    let sessions = if of_dev || last {
+        sessions::find(&ctx.root)
+    } else {
+        Vec::new()
+    };
+    let running = format!("'propel dev' still runs in {}", sessions::folders(&sessions));
+    if !sessions.is_empty() && !a.force {
+        let folders: Vec<&PathBuf> = sessions.iter().map(|s| &s.project).collect();
+        return Err(Error::new(code::IN_USE, running)
+            .with_hint("Run 'propel dev stop' there, or this again with --force: what changed in its world may be lost then")
+            .with_field("sessions", json!(folders)));
+    }
     r.ui.header(&ctx.version);
+    if !sessions.is_empty() {
+        r.ui.warning(&running);
+    }
     // Without an answer the runtime stays.
     if last
         && (a.yes || r.can_ask())
@@ -314,6 +340,10 @@ pub fn run(r: &mut Run, a: &UninstallArgs) -> Result<u8> {
             r.ui.status(&format!("{stay}. Delete that folder if you don't need them"));
             kept.push(stay);
         }
+    }
+    if of_dev {
+        r.ui.status(WORLDS);
+        kept.push(WORLDS.to_owned());
     }
     let path = if a.all {
         // Null: its files were missing, so nothing could stop it.
