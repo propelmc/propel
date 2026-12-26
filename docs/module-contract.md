@@ -210,11 +210,14 @@ sees.
    `dev-cache/sessions/NAME.json` is how `propel status` finds the sessions of all projects. `NAME` is the name
    of the session's server (`dev-461ecaf6826c-shop`). The session writes it as it begins and removes it as it
    ends. It counts only while `.propel/session.lock` in that folder is locked: then `.propel/session.json` there
-   has the rest. One whose folder isn't there just now counts for nothing. What a killed session left is removed
-   by the next session of any project, and only if the project's folder is there and its lock is free. Without the
-   file, a session that runs is only not listed, so `propel uninstall` removes it with `dev-cache`.
+   has the rest. While the folder isn't there or can't be read, nobody can tell whether the session runs, and
+   nothing may take it for over. What a killed session left is removed by the next session of any project, and
+   only if the project's folder is there and its lock is free. Without the file, `propel` can't see a session that
+   runs: `propel status` doesn't list it, `propel stop NAME` ends its server after the usual question, and
+   `propel uninstall` notices only its server, in a runtime that is awake. `propel uninstall` removes the file
+   with `dev-cache`.
 4. A new key in `propel.toml` works in every module, or the module says that it leaves it out. `[dev]` is
    `propel dev`'s own: `port` and `mode`, as its options. The other modules leave the table out before they give
-   the recipe to the runtime, which refuses keys that it doesn't know.
+   the recipe to the runtime, as runtimes up to 0.3.1 refuse it. Newer ones ignore it.
 5. Every command in a README or a help text is run in CI. One that needs a server is run at least up to where
    it asks the runtime.
