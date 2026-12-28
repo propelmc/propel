@@ -41,7 +41,7 @@ command's own code, and test tools use the low ones.
 | 1 | A bug in Propel, or a failed check of `doctor`. If the runtime can't be reached, `propel doctor` ends with that error's code instead | `internal`, and every code that isn't in this table | |
 | 10 | The check failed: `--expect` didn't come, or not in time. Or the time that `--timeout` gives was over | `expect_not_matched`, `timeout` | |
 | 11 | The server didn't get up, crashed or was too busy for it (`server_busy`; that one runs on). Also a failed download | `boot_failed`, `restore_failed`, `guest_crashed`, `step_failed`, `snapshot_stale`, `unsupported_snapshot`, `flush_failed`, `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` | `download_failed`, `remote_fetch_failed`, `remote_store_failed`, `server_busy` |
-| 12 | The user's plugin didn't build, load or start | `build_failed`, `plugin_failed`, `plugin_load_failed` | |
+| 12 | The user's plugin didn't build, load or start, or a console command threw an exception | `build_failed`, `plugin_failed`, `plugin_load_failed`, `command_failed` | |
 | 13 | Propel itself: not there, too old, full or busy | `daemon_unreachable`, `unauthorized`, `version_mismatch`, `capacity_exhausted`, `env_unsupported`, `not_implemented`, `infra_kvm_entry_failed`, `in_use` | `daemon_unreachable`, `capacity_exhausted`, `infra_kvm_entry_failed` |
 | 14 | Something is wrong in the command or in `propel.toml` | `invalid_argument`, `recipe_invalid`, `not_found`, `name_conflict`, `durable_ineligible` | |
 | 130, 143 | Stopped by Ctrl-C or SIGTERM before the end. 130 also when a question was answered with no and the command ends there | `cancelled` | |
