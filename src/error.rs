@@ -51,6 +51,7 @@ const CODES: &[(&str, u8, bool)] = &[
     ("build_failed", 12, false),
     ("plugin_failed", 12, false),
     ("plugin_load_failed", 12, false),
+    ("command_failed", 12, false),
     ("daemon_unreachable", 13, true),
     ("unauthorized", 13, false),
     ("version_mismatch", 13, false),
